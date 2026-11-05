@@ -25,6 +25,11 @@ import (
 
 var _ SignalHandler = (*signalhandler)(nil)
 
+// subscriptionPermissionProcessor is optional, so that adding it does not break SignalProcessor implementations outside the SDK.
+type subscriptionPermissionProcessor interface {
+	OnSubscriptionPermissionUpdate(*livekit.SubscriptionPermissionUpdate)
+}
+
 type SignalHandlerParams struct {
 	Logger    logger.Logger
 	Processor SignalProcessor
@@ -133,6 +138,11 @@ func (s *signalhandler) HandleMessage(msg proto.Message) error {
 
 	case *livekit.SignalResponse_DataTrackSubscriberHandles:
 		s.params.Processor.OnDataTrackSubscriberHandles(payload.DataTrackSubscriberHandles)
+
+	case *livekit.SignalResponse_SubscriptionPermissionUpdate:
+		if p, ok := s.params.Processor.(subscriptionPermissionProcessor); ok {
+			p.OnSubscriptionPermissionUpdate(payload.SubscriptionPermissionUpdate)
+		}
 	}
 
 	return nil
