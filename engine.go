@@ -153,6 +153,10 @@ type RTCEngine struct {
 
 	dataCryptor *e2ee.DataCryptor // E2EE data channel encryption (nil = disabled)
 
+	// set only by package experimental/bridge
+	signalObserver        func(*livekit.SignalResponse)
+	dataPacketInterceptor func(livekit.DataPacket_Kind, []byte) bool
+
 	onClose     []func()
 	onCloseLock sync.Mutex
 
@@ -199,13 +203,17 @@ func (e *RTCEngine) configureSignalling(useSinglePeerConnection bool) {
 	if e.signalTransport != nil {
 		e.signalTransport.Close()
 	}
+	signalHandler := e.signalHandler
+	if e.signalObserver != nil {
+		signalHandler = observedSignalHandler{SignalHandler: signalHandler, observe: e.signalObserver}
+	}
 	e.signalTransport = signalling.NewSignalTransportWebSocket(signalling.SignalTransportWebSocketParams{
 		Logger:                 e.log,
 		Version:                Version,
 		Protocol:               PROTOCOL,
 		Signalling:             e.signalling,
 		SignalTransportHandler: e,
-		SignalHandler:          e.signalHandler,
+		SignalHandler:          signalHandler,
 	})
 }
 
@@ -559,7 +567,7 @@ func (e *RTCEngine) createPublisherPCLocked(configuration webrtc.Configuration) 
 		e.dclock.Unlock()
 		return err
 	}
-	e.lossyDC.OnMessage(e.handleDataPacket)
+	e.lossyDC.OnMessage(e.dataPacketHandler(livekit.DataPacket_LOSSY))
 
 	e.reliableDC, err = e.publisher.pc.CreateDataChannel(reliableDataChannelName, &webrtc.DataChannelInit{
 		Ordered: &trueVal,
@@ -568,7 +576,7 @@ func (e *RTCEngine) createPublisherPCLocked(configuration webrtc.Configuration) 
 		e.dclock.Unlock()
 		return err
 	}
-	e.reliableDC.OnMessage(e.handleDataPacket)
+	e.reliableDC.OnMessage(e.dataPacketHandler(livekit.DataPacket_RELIABLE))
 
 	e.dataTrackDC, err = e.publisher.pc.CreateDataChannel(dataTrackDataChannelName, &webrtc.DataChannelInit{
 		Ordered:        &falseVal,
@@ -665,10 +673,12 @@ func (e *RTCEngine) createSubscriberPCLocked(configuration webrtc.Configuration)
 	e.subscriber.pc.OnDataChannel(func(c *webrtc.DataChannel) {
 		e.dclock.Lock()
 		defer e.dclock.Unlock()
+		kind := livekit.DataPacket_RELIABLE
 		if c.Label() == reliableDataChannelName {
 			e.reliableDCSub = c
 		} else if c.Label() == lossyDataChannelName {
 			e.lossyDCSub = c
+			kind = livekit.DataPacket_LOSSY
 		} else if c.Label() == dataTrackDataChannelName {
 			e.dataTrackDCSub = c
 			c.OnMessage(e.handleDataTrackPacket)
@@ -676,7 +686,7 @@ func (e *RTCEngine) createSubscriberPCLocked(configuration webrtc.Configuration)
 		} else {
 			return
 		}
-		c.OnMessage(e.handleDataPacket)
+		c.OnMessage(e.dataPacketHandler(kind))
 	})
 
 	return nil
@@ -866,6 +876,18 @@ func (e *RTCEngine) abortPendingRequests() {
 
 	for _, ch := range pending {
 		close(ch)
+	}
+}
+
+// dataPacketHandler returns the message handler of a data channel of the given
+// kind. The interceptor of package experimental/bridge can take each packet
+// before the SDK handles it.
+func (e *RTCEngine) dataPacketHandler(kind livekit.DataPacket_Kind) func(webrtc.DataChannelMessage) {
+	return func(msg webrtc.DataChannelMessage) {
+		if f := e.dataPacketInterceptor; f != nil && !msg.IsString && f(kind, msg.Data) {
+			return
+		}
+		e.handleDataPacket(msg)
 	}
 }
 

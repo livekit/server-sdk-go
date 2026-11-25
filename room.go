@@ -121,6 +121,10 @@ type connParams struct {
 	*signalling.ConnectParams
 
 	pubTracks []*connPubTrack
+
+	// set only by package experimental/bridge
+	signalObserver        func(*livekit.SignalResponse)
+	dataPacketInterceptor func(livekit.DataPacket_Kind, []byte) bool
 }
 
 type ConnectOption func(*connParams)
@@ -500,6 +504,8 @@ func (r *Room) JoinWithContextAndToken(ctx context.Context, url, token string, o
 	if params.UseSinglePeerConnection {
 		r.useSinglePeerConnection = params.UseSinglePeerConnection
 	}
+	r.engine.signalObserver = params.signalObserver
+	r.engine.dataPacketInterceptor = params.dataPacketInterceptor
 	r.engine.configureSignalling(r.useSinglePeerConnection)
 
 	if len(params.pubTracks) > 0 && !r.useSinglePeerConnection {
