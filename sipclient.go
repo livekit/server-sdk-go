@@ -353,28 +353,28 @@ func (s *SIPClient) TransferSIPParticipant(ctx context.Context, in *livekit.Tran
 	return s.sipClient.TransferSIPParticipant(ctx, in)
 }
 
-func (s *SIPClient) StartSIPSecureInput(ctx context.Context, in *livekit.StartSIPSecureInputRequest) (*livekit.SecureInputInfo, error) {
+func (s *SIPClient) StartSIPSensitiveInput(ctx context.Context, in *livekit.StartSIPSensitiveInputRequest) (*livekit.SensitiveInputInfo, error) {
 	ctx, err := s.prepareContext(ctx, withSIPGrant{Call: true})
 	if err != nil {
 		return nil, err
 	}
-	return s.sipClient.StartSIPSecureInput(ctx, in)
+	return s.sipClient.StartSIPSensitiveInput(ctx, in)
 }
 
-func (s *SIPClient) StopSIPSecureInput(ctx context.Context, in *livekit.StopSIPSecureInputRequest) (*livekit.StopSecureInputResponse, error) {
+func (s *SIPClient) StopSIPSensitiveInput(ctx context.Context, in *livekit.StopSIPSensitiveInputRequest) (*livekit.StopSensitiveInputResponse, error) {
 	ctx, err := s.prepareContext(ctx, withSIPGrant{Call: true})
 	if err != nil {
 		return nil, err
 	}
-	return s.sipClient.StopSIPSecureInput(ctx, in)
+	return s.sipClient.StopSIPSensitiveInput(ctx, in)
 }
 
-func (s *SIPClient) ListSIPSecureInputs(ctx context.Context, in *livekit.ListSIPSecureInputsRequest) (*livekit.ListSecureInputsResponse, error) {
+func (s *SIPClient) ListSIPSensitiveInputs(ctx context.Context, in *livekit.ListSIPSensitiveInputsRequest) (*livekit.ListSensitiveInputsResponse, error) {
 	ctx, err := s.prepareContext(ctx, withSIPGrant{Call: true})
 	if err != nil {
 		return nil, err
 	}
-	return s.sipClient.ListSIPSecureInputs(ctx, in)
+	return s.sipClient.ListSIPSensitiveInputs(ctx, in)
 }
 
 // SIPStatusFrom unwraps an error and returns associated SIP call status, if any.
@@ -389,7 +389,7 @@ func SIPTransferErrorFrom(err error) *livekit.SIPTransferError {
 	return livekit.SIPTransferErrorFrom(err)
 }
 
-// Returns why a secure input method refused the request, if the error reports it.
-func SecureInputErrorFrom(err error) *livekit.SecureInputError {
-	return livekit.SecureInputErrorFrom(err)
+// Returns why a sensitive input method refused the request, if the error reports it.
+func SensitiveInputErrorFrom(err error) *livekit.SensitiveInputError {
+	return livekit.SensitiveInputErrorFrom(err)
 }
