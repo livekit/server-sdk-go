@@ -147,10 +147,10 @@ func TestPrepareSimulcastTrackPublication(t *testing.T) {
 	})
 }
 
-func TestPublishDataPacketMetadataAppends(t *testing.T) {
+func TestPublishDataPacketMetadataMerges(t *testing.T) {
 	dp, _ := buildDataPacket(&livekit.SipDTMF{Code: 1, Digit: "1"}, []DataPublishOption{
-		WithDataPublishMetadata([]byte{1}),
-		WithDataPublishMetadata([]byte{2, 3}),
+		WithDataPublishMetadata(map[string][]byte{"a": {1}}),
+		WithDataPublishMetadata(map[string][]byte{"b": {2, 3}}),
 	})
-	require.Equal(t, [][]byte{{1}, {2, 3}}, dp.Metadata)
+	require.Equal(t, map[string][]byte{"a": {1}, "b": {2, 3}}, dp.Metadata)
 }
