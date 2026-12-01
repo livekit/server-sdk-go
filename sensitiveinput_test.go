@@ -29,15 +29,15 @@ import (
 	"github.com/livekit/protocol/utils/xtwirp"
 )
 
-func TestSecureInputErrorFromServerReply(t *testing.T) {
-	want := livekit.SecureInputErrorReason_SECURE_INPUT_ERROR_CALL_NOT_ANSWERED
-	st, err := status.New(codes.FailedPrecondition, "refused").WithDetails(&livekit.SecureInputError{Reason: want})
+func TestSensitiveInputErrorFromServerReply(t *testing.T) {
+	want := livekit.SensitiveInputErrorReason_SIE_CALL_NOT_ANSWERED
+	st, err := status.New(codes.FailedPrecondition, "refused").WithDetails(&livekit.SensitiveInputError{Reason: want})
 	require.NoError(t, err)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = twirp.WriteError(w, xtwirp.ToError(st.Err()))
 	}))
 	defer srv.Close()
 
-	_, err = NewSIPClient(srv.URL, "key", "secret").StartSIPSecureInput(context.Background(), &livekit.StartSIPSecureInputRequest{SipCallId: "SCL_abc123"})
-	require.Equal(t, want, SecureInputErrorFrom(err).GetReason())
+	_, err = NewSIPClient(srv.URL, "key", "secret").StartSIPSensitiveInput(context.Background(), &livekit.StartSIPSensitiveInputRequest{SipCallId: "SCL_abc123"})
+	require.Equal(t, want, SensitiveInputErrorFrom(err).GetReason())
 }

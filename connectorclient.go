@@ -91,26 +91,26 @@ func (c *ConnectorClient) DisconnectWhatsAppCall(ctx context.Context, req *livek
 	return c.connector.DisconnectWhatsAppCall(ctx, req)
 }
 
-func (c *ConnectorClient) StartConnectorSecureInput(ctx context.Context, req *livekit.StartConnectorSecureInputRequest) (*livekit.SecureInputInfo, error) {
+func (c *ConnectorClient) StartConnectorSensitiveInput(ctx context.Context, req *livekit.StartConnectorSensitiveInputRequest) (*livekit.SensitiveInputInfo, error) {
 	ctx, err := c.prepareContext(ctx, withVideoGrant{RoomCreate: true})
 	if err != nil {
 		return nil, err
 	}
-	return c.connector.StartConnectorSecureInput(ctx, req)
+	return c.connector.StartConnectorSensitiveInput(ctx, req)
 }
 
-func (c *ConnectorClient) StopConnectorSecureInput(ctx context.Context, req *livekit.StopConnectorSecureInputRequest) (*livekit.StopSecureInputResponse, error) {
+func (c *ConnectorClient) StopConnectorSensitiveInput(ctx context.Context, req *livekit.StopConnectorSensitiveInputRequest) (*livekit.StopSensitiveInputResponse, error) {
 	ctx, err := c.prepareContext(ctx, withVideoGrant{RoomCreate: true})
 	if err != nil {
 		return nil, err
 	}
-	return c.connector.StopConnectorSecureInput(ctx, req)
+	return c.connector.StopConnectorSensitiveInput(ctx, req)
 }
 
-func (c *ConnectorClient) ListConnectorSecureInputs(ctx context.Context, req *livekit.ListConnectorSecureInputsRequest) (*livekit.ListSecureInputsResponse, error) {
+func (c *ConnectorClient) ListConnectorSensitiveInputs(ctx context.Context, req *livekit.ListConnectorSensitiveInputsRequest) (*livekit.ListSensitiveInputsResponse, error) {
 	ctx, err := c.prepareContext(ctx, withVideoGrant{RoomCreate: true})
 	if err != nil {
 		return nil, err
 	}
-	return c.connector.ListConnectorSecureInputs(ctx, req)
+	return c.connector.ListConnectorSensitiveInputs(ctx, req)
 }
