@@ -12,12 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package bridge has low-level hooks for SFU-to-SFU bridges. Applications must
-// not use it: the hooks can break SDK features. The package has no
-// compatibility guarantee.
+// Internal, low-level API for bridging.
 //
-// All hooks run on SDK goroutines. They must return fast, must not panic, and
-// must not call SDK methods that wait for a signal response.
+// # Stability
+//
+// This package has no stability guarantee. Any API in it may change or be
+// removed in any release, including patch releases, without notice. It is
+// not part of the compatibility promise of server-sdk-go.
+//
 package bridge
 
 import (
@@ -27,8 +29,12 @@ import (
 	"github.com/livekit/server-sdk-go/v2/internal/hooks"
 )
 
-// WithSignalObserver gives fn each signal response before the SDK handles it,
-// also JoinResponse and ReconnectResponse. fn must not change the message.
+// Invokes the provided callback with every signal response received before
+// being processed.
+//
+// The callback should never modify the fields of the message; doing so is
+// considered undefined behavior.
+//
 func WithSignalObserver(fn func(*livekit.SignalResponse)) lksdk.ConnectOption {
 	return hooks.WithSignalObserver.(func(func(*livekit.SignalResponse)) lksdk.ConnectOption)(fn)
 }
