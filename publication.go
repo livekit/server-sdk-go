@@ -184,6 +184,13 @@ func (p *RemoteTrackPublication) SetSubscribed(subscribed bool) error {
 	)
 }
 
+// IsAllowed returns whether the publisher allows this participant to subscribe to the track.
+func (p *RemoteTrackPublication) IsAllowed() bool {
+	p.lock.RLock()
+	defer p.lock.RUnlock()
+	return !p.notAllowed
+}
+
 // setAllowed reports whether the subscription permission changed.
 func (p *RemoteTrackPublication) setAllowed(allowed bool) bool {
 	p.lock.Lock()
