@@ -360,6 +360,9 @@ type RemoteTrack struct {
 	// packets feeds the worker goroutine of the active subscription
 	packets chan *dtp.Packet
 	streams map[*Stream]struct{}
+	// rawSink takes the packets of the active subscription instead of the
+	// pipeline. See SubscribeRaw.
+	rawSink func(dtp.Packet)
 	// streamList holds an immutable snapshot of streams, read by the subscription's worker without
 	// the lock. Each subscription has its own, so a draining worker cannot reach later streams.
 	streamList *atomic.Pointer[[]*Stream]
@@ -436,7 +439,7 @@ func (t *RemoteTrack) Subscribe(ctx context.Context, opts ...SubscribeOption) (*
 		t.mu.Unlock()
 		return nil, ErrUnpublished
 	}
-	if t.info.UsesE2EE && t.manager.decryptor() == nil {
+	if t.info.UsesE2EE && t.rawSink == nil && t.manager.decryptor() == nil {
 		t.mu.Unlock()
 		return nil, ErrEncryptionDisabled
 	}
@@ -586,11 +589,17 @@ func (t *RemoteTrack) activate(handle trackHandle) (previous trackHandle, replac
 // ended, or moved to another handle, since the manager looked the track up.
 func (t *RemoteTrack) deliver(handle trackHandle, packet *dtp.Packet) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if t.subscription != subscriptionActive || t.subHandle != handle {
+		t.mu.Unlock()
 		t.manager.logger().Warnw("dropping data track packet without subscription", nil, "handle", packet.Handle)
 		return
 	}
+	if sink := t.rawSink; sink != nil {
+		t.mu.Unlock()
+		sink(*packet)
+		return
+	}
+	defer t.mu.Unlock()
 	// the send happens under the lock so the channel is never closed underneath it
 	select {
 	case t.packets <- packet:
