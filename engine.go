@@ -155,6 +155,9 @@ type RTCEngine struct {
 
 	iceProxyDialer turnsProxyDialer
 
+	// set only by package bridge
+	signalObserver func(*livekit.SignalResponse)
+
 	onClose     []func()
 	onCloseLock sync.Mutex
 
@@ -201,13 +204,17 @@ func (e *RTCEngine) configureSignalling(useSinglePeerConnection bool) {
 	if e.signalTransport != nil {
 		e.signalTransport.Close()
 	}
+	signalHandler := e.signalHandler
+	if e.signalObserver != nil {
+		signalHandler = observedSignalHandler{SignalHandler: signalHandler, observe: e.signalObserver}
+	}
 	e.signalTransport = signalling.NewSignalTransportWebSocket(signalling.SignalTransportWebSocketParams{
 		Logger:                 e.log,
 		Version:                Version,
 		Protocol:               PROTOCOL,
 		Signalling:             e.signalling,
 		SignalTransportHandler: e,
-		SignalHandler:          e.signalHandler,
+		SignalHandler:          signalHandler,
 	})
 }
 
