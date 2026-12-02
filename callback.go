@@ -43,7 +43,7 @@ type ParticipantCallback struct {
 	OnTrackSubscribed                    func(track *webrtc.TrackRemote, publication *RemoteTrackPublication, rp *RemoteParticipant)
 	OnTrackUnsubscribed                  func(track *webrtc.TrackRemote, publication *RemoteTrackPublication, rp *RemoteParticipant)
 	OnTrackSubscriptionFailed            func(sid string, rp *RemoteParticipant)
-	OnTrackSubscriptionPermissionChanged func(publication *RemoteTrackPublication, rp *RemoteParticipant, allowed bool)
+	OnTrackSubscriptionPermissionChanged func(publication *RemoteTrackPublication, allowed bool, rp *RemoteParticipant)
 	OnTrackPublished                     func(publication *RemoteTrackPublication, rp *RemoteParticipant)
 	OnTrackUnpublished                   func(publication *RemoteTrackPublication, rp *RemoteParticipant)
 	OnDataTrackPublished                 func(track *datatrack.RemoteTrack, rp *RemoteParticipant)
@@ -68,7 +68,7 @@ func NewParticipantCallback() *ParticipantCallback {
 		OnTrackSubscribed:                    func(track *webrtc.TrackRemote, publication *RemoteTrackPublication, rp *RemoteParticipant) {},
 		OnTrackUnsubscribed:                  func(track *webrtc.TrackRemote, publication *RemoteTrackPublication, rp *RemoteParticipant) {},
 		OnTrackSubscriptionFailed:            func(sid string, rp *RemoteParticipant) {},
-		OnTrackSubscriptionPermissionChanged: func(publication *RemoteTrackPublication, rp *RemoteParticipant, allowed bool) {},
+		OnTrackSubscriptionPermissionChanged: func(publication *RemoteTrackPublication, allowed bool, rp *RemoteParticipant) {},
 		OnTrackPublished:                     func(publication *RemoteTrackPublication, rp *RemoteParticipant) {},
 		OnTrackUnpublished:                   func(publication *RemoteTrackPublication, rp *RemoteParticipant) {},
 		OnDataTrackPublished:                 func(track *datatrack.RemoteTrack, rp *RemoteParticipant) {},

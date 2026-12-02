@@ -1372,8 +1372,8 @@ func (r *Room) OnSubscriptionPermissionUpdate(update *livekit.SubscriptionPermis
 		return
 	}
 	if pub.setAllowed(update.Allowed) {
-		rp.Callback.OnTrackSubscriptionPermissionChanged(pub, rp, update.Allowed)
-		rp.roomCallback.OnTrackSubscriptionPermissionChanged(pub, rp, update.Allowed)
+		rp.Callback.OnTrackSubscriptionPermissionChanged(pub, update.Allowed, rp)
+		rp.roomCallback.OnTrackSubscriptionPermissionChanged(pub, update.Allowed, rp)
 	}
 }
 
