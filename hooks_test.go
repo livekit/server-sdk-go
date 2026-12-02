@@ -22,7 +22,15 @@ import (
 
 	"github.com/livekit/protocol/livekit"
 	protoLogger "github.com/livekit/protocol/logger"
+
+	"github.com/livekit/server-sdk-go/v2/internal/hooks"
 )
+
+func TestHooksSetConnParams(t *testing.T) {
+	var p connParams
+	hooks.WithSignalObserver.(func(func(*livekit.SignalResponse)) ConnectOption)(func(*livekit.SignalResponse) {})(&p)
+	require.NotNil(t, p.signalObserver)
+}
 
 type countingSignalHandler struct{ n int }
 
