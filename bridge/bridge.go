@@ -21,9 +21,14 @@
 package bridge
 
 import (
+	"context"
+
+	dtp "github.com/livekit/protocol/datatrack"
 	"github.com/livekit/protocol/livekit"
 
 	lksdk "github.com/livekit/server-sdk-go/v2"
+	"github.com/livekit/server-sdk-go/v2/datatrack"
+	backend "github.com/livekit/server-sdk-go/v2/internal/datatrack"
 	"github.com/livekit/server-sdk-go/v2/internal/hooks"
 )
 
@@ -39,4 +44,23 @@ func WithSignalObserver(fn func(*livekit.SignalResponse)) lksdk.ConnectOption {
 // of one data channel arrive in order.
 func WithDataPacketInterceptor(fn func(kind livekit.DataPacket_Kind, raw []byte) bool) lksdk.ConnectOption {
 	return hooks.WithDataPacketInterceptor.(func(func(livekit.DataPacket_Kind, []byte) bool) lksdk.ConnectOption)(fn)
+}
+
+// SubscribeRaw subscribes to t and gives each packet to sink, without the frame
+// pipeline. It needs no decryptor, so packets of an encrypted track keep their
+// E2EE extension. sink must not block. stop ends the subscription.
+func SubscribeRaw(ctx context.Context, t *datatrack.RemoteTrack, sink func(dtp.Packet)) (stop func(), err error) {
+	return backend.SubscribeRaw(ctx, t, sink)
+}
+
+// WriteRawPacket sends one packet on t. The SDK sets only the handle of t. A
+// track must use TryPush or WriteRawPacket, not both.
+func WriteRawPacket(t *datatrack.LocalTrack, packet dtp.Packet) error {
+	return backend.WriteRawPacket(t, packet)
+}
+
+// WithDeclaredE2EE publishes a data track as encrypted without an encryptor.
+// The packets must already carry the E2EE extension.
+func WithDeclaredE2EE() datatrack.PublishOption {
+	return backend.WithDeclaredE2EE()
 }
