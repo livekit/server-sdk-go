@@ -122,6 +122,9 @@ type connParams struct {
 	*signalling.ConnectParams
 
 	pubTracks []*connPubTrack
+
+	// set only by package bridge
+	signalObserver func(*livekit.SignalResponse)
 }
 
 type ConnectOption func(*connParams)
@@ -512,6 +515,7 @@ func (r *Room) JoinWithContextAndToken(ctx context.Context, url, token string, o
 	if params.UseSinglePeerConnection {
 		r.useSinglePeerConnection = params.UseSinglePeerConnection
 	}
+	r.engine.signalObserver = params.signalObserver
 	r.engine.configureSignalling(r.useSinglePeerConnection)
 
 	if len(params.pubTracks) > 0 && !r.useSinglePeerConnection {

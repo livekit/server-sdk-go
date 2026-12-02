@@ -1,0 +1,45 @@
+// Copyright 2026 LiveKit, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package lksdk
+
+import (
+	"google.golang.org/protobuf/proto"
+
+	"github.com/livekit/protocol/livekit"
+
+	"github.com/livekit/server-sdk-go/v2/internal/hooks"
+	"github.com/livekit/server-sdk-go/v2/signalling"
+)
+
+// The hooks for package bridge. See package hooks.
+func init() {
+	hooks.WithSignalObserver = func(fn func(*livekit.SignalResponse)) ConnectOption {
+		return func(p *connParams) { p.signalObserver = fn }
+	}
+}
+
+// observedSignalHandler shows each signal response to an observer before the
+// SDK handles it.
+type observedSignalHandler struct {
+	signalling.SignalHandler
+	observe func(*livekit.SignalResponse)
+}
+
+func (h observedSignalHandler) HandleMessage(msg proto.Message) error {
+	if res, ok := msg.(*livekit.SignalResponse); ok {
+		h.observe(res)
+	}
+	return h.SignalHandler.HandleMessage(msg)
+}
