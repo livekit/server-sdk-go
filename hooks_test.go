@@ -1,0 +1,40 @@
+// Copyright 2026 LiveKit, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package lksdk
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/livekit/protocol/livekit"
+	protoLogger "github.com/livekit/protocol/logger"
+)
+
+type countingSignalHandler struct{ n int }
+
+func (h *countingSignalHandler) SetLogger(protoLogger.Logger)      {}
+func (h *countingSignalHandler) HandleMessage(proto.Message) error { h.n++; return nil }
+
+func TestObservedSignalHandler(t *testing.T) {
+	inner := &countingSignalHandler{}
+	var seen *livekit.SignalResponse
+	h := observedSignalHandler{SignalHandler: inner, observe: func(r *livekit.SignalResponse) { seen = r }}
+	msg := &livekit.SignalResponse{Message: &livekit.SignalResponse_Pong{Pong: 1}}
+	require.NoError(t, h.HandleMessage(msg))
+	require.Same(t, msg, seen)
+	require.Equal(t, 1, inner.n)
+}
