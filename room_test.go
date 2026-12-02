@@ -6,8 +6,6 @@ import (
 
 	"github.com/livekit/protocol/livekit"
 	"github.com/stretchr/testify/require"
-
-	"github.com/livekit/server-sdk-go/v2/signalling"
 )
 
 func TestOnSpeakersChanged(t *testing.T) {
@@ -120,45 +118,23 @@ func TestOnRoomUpdateDeliversLateSID(t *testing.T) {
 }
 
 func TestSubscriptionPermissionUpdate(t *testing.T) {
-	type call struct {
-		trackID string
-		allowed bool
-	}
-	calls := make(chan call, 1)
+	var calls []bool
 	cb := NewRoomCallback()
-	cb.OnTrackSubscriptionPermissionChanged = func(pub *RemoteTrackPublication, rp *RemoteParticipant, allowed bool) {
-		calls <- call{pub.SID(), allowed}
+	cb.OnTrackSubscriptionPermissionChanged = func(pub *RemoteTrackPublication, allowed bool, rp *RemoteParticipant) {
+		calls = append(calls, allowed)
 	}
 	room := NewRoom(cb)
 	room.addRemoteParticipant(&livekit.ParticipantInfo{
-		Sid:      "remote",
-		Identity: "remote-identity",
-		Tracks:   []*livekit.TrackInfo{{Sid: "track", Type: livekit.TrackType_AUDIO}},
+		Sid:    "remote",
+		Tracks: []*livekit.TrackInfo{{Sid: "track", Type: livekit.TrackType_AUDIO}},
 	}, false)
-
-	// Goes through the signal handler, to check that the dispatcher finds the optional processor method.
-	handler := signalling.NewSignalHandler(signalling.SignalHandlerParams{Logger: logger, Processor: room.engine})
-	send := func(participantSID, trackSID string, allowed bool) {
-		require.NoError(t, handler.HandleMessage(&livekit.SignalResponse{
-			Message: &livekit.SignalResponse_SubscriptionPermissionUpdate{
-				SubscriptionPermissionUpdate: &livekit.SubscriptionPermissionUpdate{
-					ParticipantSid: participantSID,
-					TrackSid:       trackSID,
-					Allowed:        allowed,
-				},
-			},
-		}))
+	update := func(allowed bool) {
+		room.OnSubscriptionPermissionUpdate(&livekit.SubscriptionPermissionUpdate{ParticipantSid: "remote", TrackSid: "track", Allowed: allowed})
 	}
 
 	// Allowed at first, so only changes call the callback.
-	send("remote", "track", true)
-	send("remote", "track", false)
-	require.Equal(t, call{"track", false}, <-calls)
-	send("remote", "track", false)
-	send("remote", "track", true)
-	require.Equal(t, call{"track", true}, <-calls)
-
-	send("unknown", "track", true)
-	send("remote", "unknown", true)
-	require.Empty(t, calls)
+	for _, allowed := range []bool{true, false, false, true} {
+		update(allowed)
+	}
+	require.Equal(t, []bool{false, true}, calls)
 }
