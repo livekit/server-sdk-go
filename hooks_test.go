@@ -17,6 +17,7 @@ package lksdk
 import (
 	"testing"
 
+	"github.com/pion/webrtc/v4"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 
@@ -30,6 +31,20 @@ func TestHooksSetConnParams(t *testing.T) {
 	var p connParams
 	hooks.WithSignalObserver.(func(func(*livekit.SignalResponse)) ConnectOption)(func(*livekit.SignalResponse) {})(&p)
 	require.NotNil(t, p.signalObserver)
+}
+
+func TestDataPacketInterceptorTakesPacket(t *testing.T) {
+	var gotKind livekit.DataPacket_Kind
+	var gotData []byte
+	e := &RTCEngine{dataPacketInterceptor: func(kind livekit.DataPacket_Kind, data []byte) bool {
+		gotKind, gotData = kind, data
+		return true // the engine has no handler, so it must not handle the packet
+	}}
+	raw, err := proto.Marshal(&livekit.DataPacket{Value: &livekit.DataPacket_User{User: &livekit.UserPacket{Payload: []byte("x")}}})
+	require.NoError(t, err)
+	e.dataPacketHandler(livekit.DataPacket_LOSSY)(webrtc.DataChannelMessage{Data: raw})
+	require.Equal(t, livekit.DataPacket_LOSSY, gotKind)
+	require.Equal(t, raw, gotData)
 }
 
 type countingSignalHandler struct{ n int }
