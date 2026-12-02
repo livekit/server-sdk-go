@@ -30,7 +30,9 @@ import (
 func TestHooksSetConnParams(t *testing.T) {
 	var p connParams
 	hooks.WithSignalObserver.(func(func(*livekit.SignalResponse)) ConnectOption)(func(*livekit.SignalResponse) {})(&p)
+	hooks.WithDataPacketInterceptor.(func(func(livekit.DataPacket_Kind, []byte) bool) ConnectOption)(func(livekit.DataPacket_Kind, []byte) bool { return true })(&p)
 	require.NotNil(t, p.signalObserver)
+	require.NotNil(t, p.dataPacketInterceptor)
 }
 
 func TestDataPacketInterceptorTakesPacket(t *testing.T) {
