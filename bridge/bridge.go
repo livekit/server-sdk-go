@@ -44,10 +44,8 @@ func WithSignalObserver(fn func(*livekit.SignalResponse)) lksdk.ConnectOption {
 	return hooks.WithSignalObserver.(func(func(*livekit.SignalResponse)) lksdk.ConnectOption)(fn)
 }
 
-// WithDataPacketInterceptor gives fn each data packet as it came from the SFU,
-// with the kind of its data channel, before the SDK decrypts or handles it. If
-// fn returns true, it took the packet and the SDK does not handle it. Packets
-// of one data channel arrive in order.
+// Invokes the provided callback with every data packet received, before it is
+// processed. Returning true consumes the packet.
 func WithDataPacketInterceptor(fn func(kind livekit.DataPacket_Kind, raw []byte) bool) lksdk.ConnectOption {
 	return hooks.WithDataPacketInterceptor.(func(func(livekit.DataPacket_Kind, []byte) bool) lksdk.ConnectOption)(fn)
 }

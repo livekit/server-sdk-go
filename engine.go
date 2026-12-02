@@ -886,9 +886,6 @@ func (e *RTCEngine) abortPendingRequests() {
 	}
 }
 
-// dataPacketHandler returns the message handler of a data channel of the given
-// kind. The interceptor of package bridge can take each packet
-// before the SDK handles it.
 func (e *RTCEngine) dataPacketHandler(kind livekit.DataPacket_Kind) func(webrtc.DataChannelMessage) {
 	return func(msg webrtc.DataChannelMessage) {
 		if f := e.dataPacketInterceptor; f != nil && !msg.IsString && f(kind, msg.Data) {
