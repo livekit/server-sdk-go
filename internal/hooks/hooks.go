@@ -12,10 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package hooks connects package bridge to package lksdk without new exported
-// identifiers in lksdk. Package lksdk sets the variables in init. Their type is
-// any because this package cannot import lksdk; each comment gives the real
-// type.
+// Package hooks provides internal hooks between bridge and lksdk.
 package hooks
 
 var (
