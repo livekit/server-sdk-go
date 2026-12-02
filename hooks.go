@@ -19,8 +19,16 @@ import (
 
 	"github.com/livekit/protocol/livekit"
 
+	"github.com/livekit/server-sdk-go/v2/internal/hooks"
 	"github.com/livekit/server-sdk-go/v2/signalling"
 )
+
+// The hooks for package bridge. See package hooks.
+func init() {
+	hooks.WithSignalObserver = func(fn func(*livekit.SignalResponse)) ConnectOption {
+		return func(p *connParams) { p.signalObserver = fn }
+	}
+}
 
 // observedSignalHandler shows each signal response to an observer before the
 // SDK handles it.
