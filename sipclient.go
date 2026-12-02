@@ -353,6 +353,30 @@ func (s *SIPClient) TransferSIPParticipant(ctx context.Context, in *livekit.Tran
 	return s.sipClient.TransferSIPParticipant(ctx, in)
 }
 
+func (s *SIPClient) StartSIPSensitiveInput(ctx context.Context, in *livekit.StartSIPSensitiveInputRequest) (*livekit.SensitiveInputInfo, error) {
+	ctx, err := s.prepareContext(ctx, withSIPGrant{Call: true})
+	if err != nil {
+		return nil, err
+	}
+	return s.sipClient.StartSIPSensitiveInput(ctx, in)
+}
+
+func (s *SIPClient) StopSIPSensitiveInput(ctx context.Context, in *livekit.StopSIPSensitiveInputRequest) (*livekit.StopSensitiveInputResponse, error) {
+	ctx, err := s.prepareContext(ctx, withSIPGrant{Call: true})
+	if err != nil {
+		return nil, err
+	}
+	return s.sipClient.StopSIPSensitiveInput(ctx, in)
+}
+
+func (s *SIPClient) ListSIPSensitiveInputs(ctx context.Context, in *livekit.ListSIPSensitiveInputsRequest) (*livekit.ListSensitiveInputsResponse, error) {
+	ctx, err := s.prepareContext(ctx, withSIPGrant{Call: true})
+	if err != nil {
+		return nil, err
+	}
+	return s.sipClient.ListSIPSensitiveInputs(ctx, in)
+}
+
 // SIPStatusFrom unwraps an error and returns associated SIP call status, if any.
 func SIPStatusFrom(err error) *livekit.SIPStatus {
 	return livekit.SIPStatusFrom(err)
@@ -363,4 +387,9 @@ func SIPStatusFrom(err error) *livekit.SIPStatus {
 // also carries a SIP status, see SIPStatusFrom.
 func SIPTransferErrorFrom(err error) *livekit.SIPTransferError {
 	return livekit.SIPTransferErrorFrom(err)
+}
+
+// Returns why a sensitive input method refused the request, if the error reports it.
+func SensitiveInputErrorFrom(err error) *livekit.SensitiveInputError {
+	return livekit.SensitiveInputErrorFrom(err)
 }

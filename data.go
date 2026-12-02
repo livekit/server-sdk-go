@@ -1,6 +1,7 @@
 package lksdk
 
 import (
+	"maps"
 	"time"
 
 	"github.com/livekit/protocol/utils/guid"
@@ -74,6 +75,7 @@ type dataPublishOptions struct {
 	Reliable              *bool
 	DestinationIdentities []string
 	Topic                 string
+	Metadata              map[string][]byte
 }
 
 type DataPublishOption func(*dataPublishOptions)
@@ -95,5 +97,15 @@ func WithDataPublishReliable(reliable bool) DataPublishOption {
 func WithDataPublishDestination(identities []string) DataPublishOption {
 	return func(o *dataPublishOptions) {
 		o.DestinationIdentities = identities
+	}
+}
+
+// LiveKit Cloud drops packets carrying metadata unless the sender is a SIP or connector participant.
+func WithDataPublishMetadata(metadata map[string][]byte) DataPublishOption {
+	return func(o *dataPublishOptions) {
+		if o.Metadata == nil {
+			o.Metadata = make(map[string][]byte, len(metadata))
+		}
+		maps.Copy(o.Metadata, metadata)
 	}
 }
