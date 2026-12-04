@@ -116,3 +116,25 @@ func TestOnRoomUpdateDeliversLateSID(t *testing.T) {
 		return room.SID() == "RM_late"
 	}, time.Second, 10*time.Millisecond, "SID() never returned the SID delivered via OnRoomUpdate")
 }
+
+func TestSubscriptionPermissionUpdate(t *testing.T) {
+	var calls []bool
+	cb := NewRoomCallback()
+	cb.OnTrackSubscriptionPermissionChanged = func(pub *RemoteTrackPublication, allowed bool, rp *RemoteParticipant) {
+		calls = append(calls, allowed)
+	}
+	room := NewRoom(cb)
+	room.addRemoteParticipant(&livekit.ParticipantInfo{
+		Sid:    "remote",
+		Tracks: []*livekit.TrackInfo{{Sid: "track", Type: livekit.TrackType_AUDIO}},
+	}, false)
+	update := func(allowed bool) {
+		room.OnSubscriptionPermissionUpdate(&livekit.SubscriptionPermissionUpdate{ParticipantSid: "remote", TrackSid: "track", Allowed: allowed})
+	}
+
+	// Allowed at first, so only changes call the callback.
+	for _, allowed := range []bool{true, false, false, true} {
+		update(allowed)
+	}
+	require.Equal(t, []bool{false, true}, calls)
+}

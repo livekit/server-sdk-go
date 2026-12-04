@@ -1360,6 +1360,23 @@ func (r *Room) OnTrackRemoteMuted(msg *livekit.MuteTrackRequest) {
 	}
 }
 
+func (r *Room) OnSubscriptionPermissionUpdate(update *livekit.SubscriptionPermissionUpdate) {
+	rp := r.GetParticipantBySID(update.ParticipantSid)
+	if rp == nil {
+		r.log.Debugw("could not find participant", "sid", update.ParticipantSid)
+		return
+	}
+	pub := rp.getPublication(update.TrackSid)
+	if pub == nil {
+		r.log.Debugw("could not find track", "participant", rp.Identity(), "trackID", update.TrackSid)
+		return
+	}
+	if pub.setAllowed(update.Allowed) {
+		rp.Callback.OnTrackSubscriptionPermissionChanged(pub, update.Allowed, rp)
+		rp.roomCallback.OnTrackSubscriptionPermissionChanged(pub, update.Allowed, rp)
+	}
+}
+
 func (r *Room) OnLocalTrackUnpublished(msg *livekit.TrackUnpublishedResponse) {
 	err := r.LocalParticipant.UnpublishTrack(msg.TrackSid)
 	if err != nil {
