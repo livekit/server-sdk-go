@@ -23,9 +23,14 @@
 package bridge
 
 import (
+	"context"
+
+	dtp "github.com/livekit/protocol/datatrack"
 	"github.com/livekit/protocol/livekit"
 
 	lksdk "github.com/livekit/server-sdk-go/v2"
+	"github.com/livekit/server-sdk-go/v2/datatrack"
+	backend "github.com/livekit/server-sdk-go/v2/internal/datatrack"
 	"github.com/livekit/server-sdk-go/v2/internal/hooks"
 )
 
@@ -37,4 +42,23 @@ import (
 //
 func WithSignalObserver(fn func(*livekit.SignalResponse)) lksdk.ConnectOption {
 	return hooks.WithSignalObserver.(func(func(*livekit.SignalResponse)) lksdk.ConnectOption)(fn)
+}
+
+// Subscribes to the track and invokes the provided callback with every packet
+// received, without reassembly or decryption. The callback may be invoked once
+// more after stop returns.
+func SubscribeRaw(ctx context.Context, t *datatrack.RemoteTrack, sink func(dtp.Packet)) (stop func(), err error) {
+	return backend.SubscribeRaw(ctx, t, sink)
+}
+
+// Sends the packet on the track as is, setting only its handle. A track must
+// not mix this with TryPush.
+func WriteRawPacket(t *datatrack.LocalTrack, packet dtp.Packet) error {
+	return backend.WriteRawPacket(t, packet)
+}
+
+// Publishes the track as encrypted without an encryptor. Packets written to it
+// must already be encrypted.
+func WithDeclaredE2EE() datatrack.PublishOption {
+	return backend.WithDeclaredE2EE()
 }
