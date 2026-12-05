@@ -68,3 +68,33 @@ func TestSubscribeRaw_EncryptedTrackWithoutDecryptor(t *testing.T) {
 	_, subscribe = expectSubscriptionUpdate(t, transport)
 	require.False(t, subscribe)
 }
+
+func TestWriteRawPacket(t *testing.T) {
+	transport := newFakeLocalTransport()
+	m := NewLocalManager(LocalManagerParams{Transport: transport})
+
+	result := make(chan publishResult, 1)
+	go func() {
+		track, err := m.Publish(context.Background(), PublishOptions{Name: "raw"})
+		result <- publishResult{track: track, err: err}
+	}()
+	request := expectEvent(t, transport.publishRequests)
+	m.HandlePublishResponse(accepted(request, "DTR_1"))
+	res := expectEvent(t, result)
+	require.NoError(t, res.err)
+
+	header := testHeader()
+	header.Handle = 99
+	header.SequenceNumber = 42
+	require.NoError(t, WriteRawPacket(res.track, dtp.Packet{Header: header, Payload: []byte("raw")}))
+	packets := expectEvent(t, transport.frames)
+	require.Len(t, packets, 1)
+	packet, err := parsePacket(packets[0])
+	require.NoError(t, err)
+	require.Equal(t, uint16(res.track.handle), packet.Handle)
+	require.Equal(t, uint16(42), packet.SequenceNumber)
+	require.Equal(t, []byte("raw"), packet.Payload)
+
+	res.track.Unpublish()
+	require.ErrorIs(t, WriteRawPacket(res.track, dtp.Packet{Header: header}), ErrUnpublished)
+}

@@ -53,3 +53,25 @@ func SubscribeRaw(ctx context.Context, t *RemoteTrack, sink func(dtp.Packet)) (s
 		stream.Close()
 	}, nil
 }
+
+// WriteRawPacket sends one packet on t. The SDK sets only the handle of t. A
+// track must use TryPush or WriteRawPacket, not both: the sequence numbers come
+// from the packets.
+func WriteRawPacket(t *LocalTrack, packet dtp.Packet) error {
+	t.mu.Lock()
+	state := t.state
+	t.mu.Unlock()
+	switch state {
+	case stateRepublishing:
+		return ErrQueueFull
+	case stateUnpublished:
+		return ErrUnpublished
+	}
+	packet.Handle = uint16(t.handle)
+	buf, err := packet.Marshal()
+	if err != nil {
+		return err
+	}
+	t.manager.params.Transport.SendFrame(FramePackets{buf})
+	return nil
+}
