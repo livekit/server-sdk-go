@@ -50,6 +50,8 @@ type PublishOptions struct {
 	Name          string
 	Schema        *SchemaID
 	FrameEncoding FrameEncoding
+
+	declaredE2EE bool // see WithDeclaredE2EE
 }
 
 // PublishOption customizes a publication.
@@ -153,7 +155,7 @@ func (m *LocalManager) Publish(ctx context.Context, options PublishOptions) (*Lo
 	request := publishRequest{
 		handle:        handle,
 		name:          options.Name,
-		usesE2EE:      m.encryptor() != nil,
+		usesE2EE:      options.declaredE2EE || m.encryptor() != nil,
 		schema:        options.Schema,
 		frameEncoding: options.FrameEncoding,
 	}
