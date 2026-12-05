@@ -14,6 +14,12 @@
 
 package datatrack
 
+import (
+	"context"
+
+	dtp "github.com/livekit/protocol/datatrack"
+)
+
 // The functions in this file are for package bridge. They are package-level
 // functions, not methods, so that the aliased types in package datatrack get
 // no new exported methods.
@@ -24,4 +30,26 @@ func WithDeclaredE2EE() PublishOption {
 	return func(options *PublishOptions) {
 		options.declaredE2EE = true
 	}
+}
+
+// SubscribeRaw subscribes to t and gives each packet to sink, without the frame
+// pipeline. It needs no decryptor. sink runs on the goroutine of the data
+// channel, without the track lock, so it can get one more packet after stop
+// returns. stop ends the subscription.
+func SubscribeRaw(ctx context.Context, t *RemoteTrack, sink func(dtp.Packet)) (stop func(), err error) {
+	setSink := func(sink func(dtp.Packet)) {
+		t.mu.Lock()
+		t.rawSink = sink
+		t.mu.Unlock()
+	}
+	setSink(sink)
+	stream, err := t.Subscribe(ctx, WithBufferSize(1))
+	if err != nil {
+		setSink(nil)
+		return nil, err
+	}
+	return func() {
+		setSink(nil)
+		stream.Close()
+	}, nil
 }

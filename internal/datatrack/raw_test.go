@@ -18,6 +18,7 @@ import (
 	"context"
 	"testing"
 
+	dtp "github.com/livekit/protocol/datatrack"
 	"github.com/livekit/protocol/livekit"
 	"github.com/stretchr/testify/require"
 )
@@ -37,4 +38,33 @@ func TestWithDeclaredE2EE(t *testing.T) {
 	require.Equal(t, livekit.Encryption_GCM, request.GetEncryption())
 	m.HandlePublishResponse(accepted(request, "DTR_1"))
 	require.NoError(t, expectEvent(t, result).err)
+}
+
+func TestSubscribeRaw_EncryptedTrackWithoutDecryptor(t *testing.T) {
+	transport := newFakeRemoteTransport()
+	m := NewRemoteManager(RemoteManagerParams{Transport: transport})
+	track := publishTrack(t, m, transport, "publisher", Info{SID: "DTR_1", pubHandle: 1, Name: "secure", UsesE2EE: true})
+
+	packets := make(chan dtp.Packet, 4)
+	result := make(chan error, 1)
+	var stop func()
+	go func() {
+		var err error
+		stop, err = SubscribeRaw(context.Background(), track, func(p dtp.Packet) { packets <- p })
+		result <- err
+	}()
+	sid, subscribe := expectSubscriptionUpdate(t, transport)
+	require.True(t, subscribe)
+	assignHandle(m, 7, sid)
+	require.NoError(t, expectEvent(t, result))
+
+	e2ee := dtp.NewExtensionE2EE(3, [dtp.ExtensionE2EEIVLength]byte{1})
+	m.HandlePacket(singlePacket(t, 7, []byte("sealed"), Extensions{E2EE: e2ee}))
+	packet := expectEvent(t, packets)
+	require.Equal(t, []byte("sealed"), packet.Payload)
+	require.Equal(t, *e2ee, *extensionsOf(&packet.Header).E2EE)
+
+	stop()
+	_, subscribe = expectSubscriptionUpdate(t, transport)
+	require.False(t, subscribe)
 }
