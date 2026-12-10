@@ -210,10 +210,11 @@ func (t *failoverTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		maxAttempts = 1
 	}
 
-	// A non-cloud host has nowhere to redirect: a single attempt. A cloud host
-	// always goes through the failover loop, even when general failover is off, so a
-	// 451 region-pin rejection can still be redirected.
-	if !cloud {
+	// No general failover and no region to redirect to (not a cloud project host):
+	// a single attempt. A cloud project host always goes through the failover loop,
+	// even when general failover is off, so a 451 region-pin rejection can still be
+	// redirected.
+	if maxAttempts == 1 && !cloud {
 		ctx, cancel := withOptionalTimeout(req.Context(), timeout)
 		resp, err := t.base.RoundTrip(req.WithContext(ctx))
 		return terminate(resp, err, cancel)
@@ -291,6 +292,11 @@ func (t *failoverTransport) failover(req *http.Request, failoverEnabled bool, ti
 		}
 		nextScheme, nextHost, ok := nextRegion(regions, tried)
 		if !ok {
+			// No allowed region left to redirect to: a 451 is definitive on this
+			// host, so surface it.
+			if regionPin {
+				return terminate(resp, err, cancel)
+			}
 			// With no fallback region, a retryable failure is retried against
 			// the same host.
 			nextScheme, nextHost = scheme, host
