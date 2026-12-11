@@ -15,7 +15,7 @@
 package lksdk
 
 import (
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 
 	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/server-sdk-go/v2/datatrack"

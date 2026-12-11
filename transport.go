@@ -24,13 +24,13 @@ import (
 	"time"
 
 	"github.com/bep/debounce"
-	"github.com/pion/dtls/v3"
-	dtlsElliptic "github.com/pion/dtls/v3/pkg/crypto/elliptic"
+	"github.com/pion/dtls/v4"
+	dtlsElliptic "github.com/pion/dtls/v4/pkg/crypto/elliptic"
 	"github.com/pion/interceptor"
 	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/interceptor/pkg/twcc"
 	"github.com/pion/sdp/v3"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 	"golang.org/x/net/proxy"
 
 	lkinterceptor "github.com/livekit/mediatransportutil/pkg/interceptor"
@@ -40,6 +40,20 @@ import (
 	lksdp "github.com/livekit/protocol/sdp"
 	sdkinterceptor "github.com/livekit/server-sdk-go/v2/pkg/interceptor"
 )
+
+// defaultDTLSEllipticCurves puts X25519MLKEM768 first. pion's client default
+// puts X25519 first, so a server that prefers X25519MLKEM768 answers with a
+// HelloRetryRequest, which costs one extra round trip in the handshake.
+//
+// The X25519MLKEM768 key share adds about 1.2 KB to the first ClientHello,
+// so it no longer fits in one datagram and is sent in fragments. A server
+// that drops a fragmented first ClientHello fails the handshake.
+var defaultDTLSEllipticCurves = []dtlsElliptic.Curve{
+	dtlsElliptic.X25519MLKEM768,
+	dtlsElliptic.X25519,
+	dtlsElliptic.P256,
+	dtlsElliptic.P384,
+}
 
 const (
 	negotiationFrequency = 20 * time.Millisecond
@@ -223,6 +237,8 @@ func NewPCTransport(params PCTransportParams) (*PCTransport, error) {
 	se.SetSRTPProtectionProfiles(dtls.SRTP_AEAD_AES_128_GCM, dtls.SRTP_AES128_CM_HMAC_SHA1_80)
 	if len(params.DTLSEllipticCurves) > 0 {
 		se.SetDTLSEllipticCurves(params.DTLSEllipticCurves...)
+	} else {
+		se.SetDTLSEllipticCurves(defaultDTLSEllipticCurves...)
 	}
 	se.SetDTLSRetransmissionInterval(dtlsRetransmissionInterval)
 	se.SetICETimeouts(iceDisconnectedTimeout, iceFailedTimeout, iceKeepaliveInterval)

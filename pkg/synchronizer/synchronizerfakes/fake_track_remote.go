@@ -5,7 +5,7 @@ import (
 	"sync"
 
 	"github.com/livekit/server-sdk-go/v2/pkg/synchronizer"
-	webrtc "github.com/pion/webrtc/v4"
+	webrtc "github.com/pion/webrtc/v5"
 )
 
 type FakeTrackRemote struct {

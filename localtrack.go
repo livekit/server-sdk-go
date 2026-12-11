@@ -29,15 +29,15 @@ import (
 	"github.com/pion/rtp"
 	"github.com/pion/rtp/codecs"
 	"github.com/pion/sdp/v3"
-	"github.com/pion/webrtc/v4"
-	"github.com/pion/webrtc/v4/pkg/media"
+	"github.com/pion/webrtc/v5"
+	"github.com/pion/webrtc/v5/pkg/media"
 	"go.uber.org/atomic"
 
-	protoCodecs "github.com/livekit/protocol/codecs"
 	"github.com/livekit/protocol/livekit"
 	protoLogger "github.com/livekit/protocol/logger"
 	"github.com/livekit/protocol/utils/guid"
 	e2eetypes "github.com/livekit/server-sdk-go/v2/e2ee/types"
+	protoCodecs "github.com/livekit/server-sdk-go/v2/internal/protocodecs"
 )
 
 const (

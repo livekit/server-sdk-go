@@ -19,7 +19,7 @@ import (
 
 	"github.com/livekit/protocol/livekit"
 	protoLogger "github.com/livekit/protocol/logger"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 	"google.golang.org/protobuf/proto"
 )
 

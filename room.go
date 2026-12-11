@@ -27,13 +27,13 @@ import (
 
 	"github.com/pion/interceptor"
 	"github.com/pion/rtcp"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 	"golang.org/x/net/proxy"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/protobuf/proto"
 
 	protoLogger "github.com/livekit/protocol/logger"
-	protosignalling "github.com/livekit/protocol/signalling"
+	protosignalling "github.com/livekit/server-sdk-go/v2/internal/protosignalling"
 
 	"github.com/livekit/server-sdk-go/v2/e2ee"
 	"github.com/livekit/server-sdk-go/v2/internal/datatrack"
@@ -41,10 +41,10 @@ import (
 
 	"github.com/livekit/mediatransportutil/pkg/pacer"
 	"github.com/livekit/protocol/auth"
-	protoCodecs "github.com/livekit/protocol/codecs"
 	"github.com/livekit/protocol/livekit"
+	protoCodecs "github.com/livekit/server-sdk-go/v2/internal/protocodecs"
 
-	dtlsElliptic "github.com/pion/dtls/v3/pkg/crypto/elliptic"
+	dtlsElliptic "github.com/pion/dtls/v4/pkg/crypto/elliptic"
 )
 
 var (
