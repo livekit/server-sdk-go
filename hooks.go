@@ -31,6 +31,11 @@ func init() {
 	hooks.WithDataPacketInterceptor = func(fn func(livekit.DataPacket_Kind, []byte) bool) ConnectOption {
 		return func(p *connParams) { p.dataPacketInterceptor = fn }
 	}
+	hooks.WithOtherSDKs = func(v string) ConnectOption {
+		return func(p *connParams) {
+			hooks.SetOtherSDKs.(func(*signalling.ConnectParams, string))(p.ConnectParams, v)
+		}
+	}
 }
 
 type observedSignalHandler struct {

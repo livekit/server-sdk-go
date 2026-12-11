@@ -28,6 +28,8 @@ import (
 	"github.com/pion/webrtc/v4"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/livekit/server-sdk-go/v2/internal/hooks"
 )
 
 var testCaps = []livekit.ClientInfo_Capability{
@@ -50,7 +52,9 @@ func TestCapabilitiesQueryParam(t *testing.T) {
 
 func TestCapabilitiesJoinRequest(t *testing.T) {
 	s := NewSignallingJoinRequest(SignallingJoinRequestParams{Logger: logger.GetLogger()})
-	q, err := s.ConnectQueryParams("1.0.0", 17, &ConnectParams{Capabilities: testCaps}, nil, webrtc.SessionDescription{}, "")
+	params := &ConnectParams{Capabilities: testCaps}
+	hooks.SetOtherSDKs.(func(*ConnectParams, string))(params, "a:1.0.0")
+	q, err := s.ConnectQueryParams("1.0.0", 17, params, nil, webrtc.SessionDescription{}, "")
 	require.NoError(t, err)
 	values, err := url.ParseQuery(q)
 	require.NoError(t, err)
@@ -66,4 +70,5 @@ func TestCapabilitiesJoinRequest(t *testing.T) {
 	var req livekit.JoinRequest
 	require.NoError(t, proto.Unmarshal(marshalled, &req))
 	require.Equal(t, testCaps, req.ClientInfo.Capabilities)
+	require.Equal(t, "a:1.0.0", req.ClientInfo.OtherSdks)
 }

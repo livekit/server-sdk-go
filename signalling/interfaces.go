@@ -23,6 +23,7 @@ import (
 	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/logger"
 	e2eetypes "github.com/livekit/server-sdk-go/v2/e2ee/types"
+	"github.com/livekit/server-sdk-go/v2/internal/hooks"
 	dtlsElliptic "github.com/pion/dtls/v4/pkg/crypto/elliptic"
 	"github.com/pion/interceptor"
 	"github.com/pion/webrtc/v4"
@@ -75,6 +76,11 @@ type Signalling interface {
 	SignalUpdateDataSubscription(updateDataSubscription *livekit.UpdateDataSubscription) proto.Message
 }
 
+// The hook for package bridge. See package internal/hooks.
+func init() {
+	hooks.SetOtherSDKs = func(p *ConnectParams, v string) { p.otherSDKs = v }
+}
+
 type ConnectParams struct {
 	AutoSubscribe          bool
 	Reconnect              bool
@@ -89,6 +95,8 @@ type ConnectParams struct {
 	Attributes map[string]string // See WithExtraAttributes
 
 	Capabilities []livekit.ClientInfo_Capability // See WithCapabilities
+
+	otherSDKs string // set only by package bridge
 
 	Pacer pacer.Factory
 

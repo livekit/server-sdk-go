@@ -20,4 +20,8 @@ var (
 	WithSignalObserver any
 	// func(func(livekit.DataPacket_Kind, []byte) bool) lksdk.ConnectOption
 	WithDataPacketInterceptor any
+	// func(string) lksdk.ConnectOption
+	WithOtherSDKs any
+	// func(*signalling.ConnectParams, string)
+	SetOtherSDKs any
 )

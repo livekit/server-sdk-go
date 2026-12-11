@@ -64,6 +64,7 @@ func (s *signallingJoinRequest) ConnectQueryParams(
 		Os:           runtime.GOOS,
 		Sdk:          livekit.ClientInfo_GO,
 		Capabilities: connectParams.Capabilities,
+		OtherSdks:    connectParams.otherSDKs,
 	}
 
 	connectionSettings := &livekit.ConnectionSettings{

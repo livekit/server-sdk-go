@@ -50,6 +50,12 @@ func WithDataPacketInterceptor(fn func(kind livekit.DataPacket_Kind, raw []byte)
 	return hooks.WithDataPacketInterceptor.(func(func(livekit.DataPacket_Kind, []byte) bool) lksdk.ConnectOption)(fn)
 }
 
+// Sets ClientInfo.other_sdks in the join request: a comma-separated list of
+// "name:version" pairs, e.g. "edge:1.2.3".
+func WithOtherSDKs(v string) lksdk.ConnectOption {
+	return hooks.WithOtherSDKs.(func(string) lksdk.ConnectOption)(v)
+}
+
 // SubscribeRaw subscribes to t and gives each packet to sink, without the frame
 // pipeline. It needs no decryptor, so packets of an encrypted track keep their
 // E2EE extension. sink must not block. stop ends the subscription.
