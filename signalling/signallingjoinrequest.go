@@ -25,8 +25,8 @@ import (
 
 	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/logger"
-	protosignalling "github.com/livekit/protocol/signalling"
-	"github.com/pion/webrtc/v4"
+	protosignalling "github.com/livekit/server-sdk-go/v2/internal/protosignalling"
+	"github.com/pion/webrtc/v5"
 	"google.golang.org/protobuf/proto"
 )
 

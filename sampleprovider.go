@@ -18,7 +18,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/pion/webrtc/v4/pkg/media"
+	"github.com/pion/webrtc/v5/pkg/media"
 )
 
 type SampleProvider interface {

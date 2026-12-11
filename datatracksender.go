@@ -18,7 +18,7 @@ import (
 	"sync"
 
 	protoLogger "github.com/livekit/protocol/logger"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 
 	"github.com/livekit/server-sdk-go/v2/internal/datatrack"
 )

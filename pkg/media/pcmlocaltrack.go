@@ -12,7 +12,7 @@ import (
 	"github.com/livekit/media-sdk/opus"
 	protoLogger "github.com/livekit/protocol/logger"
 	"github.com/livekit/protocol/utils/hwstats"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 	"go.uber.org/atomic"
 
 	lksdk "github.com/livekit/server-sdk-go/v2"
@@ -120,9 +120,9 @@ func NewPCMLocalTrack(
 	var opusWriter media.WriteCloser[opus.Sample]
 	if params.Encryptor != nil {
 		encryptionHandler := newEncryptionHandler(track, params.Encryptor, sourceSampleRate)
-		opusWriter = media.FromSampleWriter[opus.Sample](encryptionHandler, sourceSampleRate, defaultPCMFrameDuration)
+		opusWriter = media.FromSampleWriter[opus.Sample](webrtcV4SampleWriter{encryptionHandler}, sourceSampleRate, defaultPCMFrameDuration)
 	} else {
-		opusWriter = media.FromSampleWriter[opus.Sample](track, DefaultOpusSampleRate, defaultPCMFrameDuration)
+		opusWriter = media.FromSampleWriter[opus.Sample](webrtcV4SampleWriter{track}, DefaultOpusSampleRate, defaultPCMFrameDuration)
 	}
 	// pcmWriter encodes opus samples from PCM16 samples and writes them to opusWriter
 	pcmWriter, err := opus.Encode(opusWriter, sourceChannels, logger)

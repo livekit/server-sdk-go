@@ -24,13 +24,13 @@ import (
 	"time"
 
 	"github.com/bep/debounce"
-	"github.com/pion/dtls/v3"
-	dtlsElliptic "github.com/pion/dtls/v3/pkg/crypto/elliptic"
+	"github.com/pion/dtls/v4"
+	dtlsElliptic "github.com/pion/dtls/v4/pkg/crypto/elliptic"
 	"github.com/pion/interceptor"
 	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/interceptor/pkg/twcc"
 	"github.com/pion/sdp/v3"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 	"golang.org/x/net/proxy"
 
 	lkinterceptor "github.com/livekit/mediatransportutil/pkg/interceptor"
