@@ -73,6 +73,9 @@ type PCMLocalTrack struct {
 	muted atomic.Bool
 	bound atomic.Bool
 
+	// RFC 6464 level of the frame being encoded, sent with every packet.
+	audioLevel atomic.Uint32
+
 	logger         protoLogger.Logger
 	enableStats    bool
 	loggingEnabled bool
@@ -168,12 +171,24 @@ func NewPCMLocalTrack(
 		},
 	}
 
+	t.audioLevel.Store(silentAudioLevel)
 	t.cond = sync.NewCond(&t.mu)
 	t.emptyBufCond = sync.NewCond(&t.emptyBufMu)
 	return t, nil
 }
 
 func (t *PCMLocalTrack) Bind(trackLocal webrtc.TrackLocalContext) (webrtc.RTPCodecParameters, error) {
+	if id := audioLevelExtensionID(trackLocal.HeaderExtensions()); id != 0 {
+		trackLocal = &audioLevelContext{
+			TrackLocalContext: trackLocal,
+			writer: &audioLevelWriter{
+				TrackLocalWriter: trackLocal.WriteStream(),
+				extensionID:      id,
+				level:            &t.audioLevel,
+			},
+		}
+	}
+
 	parameters, err := t.TrackLocalStaticSample.Bind(trackLocal)
 	if err == nil {
 		t.bound.Store(true)
@@ -256,6 +271,7 @@ func (t *PCMLocalTrack) processSamples() {
 		t.mu.Unlock()
 
 		if frame != nil {
+			t.audioLevel.Store(uint32(pcm16AudioLevel(frame)))
 			t.resampledPCMWriter.WriteSample(frame)
 			if snapshot != nil {
 				t.emitLogSnapshot(snapshot)
