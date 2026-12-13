@@ -1,8 +1,10 @@
 package lksdk
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/pion/webrtc/v4"
 	"github.com/stretchr/testify/require"
@@ -120,7 +122,7 @@ func TestMakeRTCConfigurationICEServers(t *testing.T) {
 	}
 
 	t.Run("appends to the SFU servers", func(t *testing.T) {
-		config := engine(signalling.ConnectParams{ICEServers: extra}).makeRTCConfiguration(sfu, nil)
+		config, _ := engine(signalling.ConnectParams{ICEServers: extra}).makeRTCConfiguration(sfu, nil)
 		require.Equal(t, []webrtc.ICEServer{
 			{URLs: []string{"stun:stun.l.google.com:19302"}, Credential: ""},
 			{
@@ -133,7 +135,7 @@ func TestMakeRTCConfigurationICEServers(t *testing.T) {
 	})
 
 	t.Run("DisableTURN filters them too", func(t *testing.T) {
-		config := engine(signalling.ConnectParams{ICEServers: extra, DisableTURN: true}).makeRTCConfiguration(sfu, nil)
+		config, _ := engine(signalling.ConnectParams{ICEServers: extra, DisableTURN: true}).makeRTCConfiguration(sfu, nil)
 		require.Equal(t, []webrtc.ICEServer{{URLs: []string{"stun:stun.l.google.com:19302"}, Credential: ""}}, config.ICEServers)
 	})
 }
@@ -149,10 +151,107 @@ func TestSetICEServersReplacesThem(t *testing.T) {
 		Urls: []string{"turn:turn.example.com:3478"}, Username: "new", Credential: "new",
 	}})
 
-	config := e.makeRTCConfiguration(nil, nil)
+	config, _ := e.makeRTCConfiguration(nil, nil)
 	require.Equal(t, []webrtc.ICEServer{
 		{URLs: []string{"turn:turn.example.com:3478"}, Username: "new", Credential: "new"},
 	}, config.ICEServers)
+}
+
+func TestRefreshICEServersDuringRecovery(t *testing.T) {
+	for _, full := range []bool{false, true} {
+		name := "resume"
+		if full {
+			name = "reconnect"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := NewRTCEngine(false, nil, func() string { return "" }, nil)
+			t.Cleanup(e.Close)
+			region := &livekit.RegionInfo{Url: "ws://example.com"}
+			e.setConnected(region)
+			// Hold the worker slot so we can place each refresh precisely.
+			require.True(t, e.requestRecovery(full, nil))
+			defer e.stopRecoveryWorker()
+			e.RefreshICEServers([]*livekit.ICEServer{{Urls: []string{"stun:first.example.com"}}})
+			require.NoError(t, e.configure(nil, nil, nil))
+			if !full {
+				require.NoError(t, e.OnReconnectResponse(&livekit.ReconnectResponse{}))
+			}
+
+			// These arrive after configuration but before the worker settles.
+			e.RefreshICEServers(nil)
+			e.RefreshICEServers([]*livekit.ICEServer{{
+				Urls: []string{"turns:last.example.com:443"}, Username: "new", Credential: "new",
+			}})
+			if full {
+				e.setConnected(region)
+			} else {
+				e.setResumed(region)
+			}
+			require.True(t, e.recoveryWorkerShouldContinue())
+			require.Equal(t, connectionManagerStateResuming, e.state)
+			require.NoError(t, e.OnReconnectResponse(&livekit.ReconnectResponse{}))
+			for _, peer := range []*PCTransport{e.publisher, e.subscriber} {
+				require.Equal(t, []webrtc.ICEServer{{
+					URLs: []string{"turns:last.example.com:443"}, Username: "new", Credential: "new",
+				}}, peer.pc.GetConfiguration().ICEServers)
+			}
+			require.Equal(t, map[string]string{"last.example.com:443": "last.example.com"}, e.iceProxyDialer.serverNames)
+			require.True(t, e.setResumed(region))
+			require.False(t, e.recoveryWorkerShouldContinue(), "only one follow-up resume is needed")
+		})
+	}
+}
+
+// Older servers resume without delivering OnReconnectResponse.
+type legacyResumeTransport struct {
+	signalling.SignalTransport
+	start func()
+}
+
+func (s *legacyResumeTransport) Reconnect(context.Context, string, string, signalling.ConnectParams, string) error {
+	return nil
+}
+
+func (s *legacyResumeTransport) Start() { s.start() }
+
+func TestRefreshICEServersOnLegacyResume(t *testing.T) {
+	e := NewRTCEngine(false, nil, func() string { return "" }, nil)
+	t.Cleanup(e.Close)
+	region := &livekit.RegionInfo{Url: "ws://example.com"}
+	e.setIncomingRequestParams(context.Background(), region.Url, "", &signalling.ConnectParams{
+		ConnectTimeout: time.Millisecond,
+		ICEServers: []*livekit.ICEServer{{
+			Urls: []string{"turns:old.example.com:443"}, Username: "old", Credential: "old",
+		}},
+	}, true, nil)
+	primary := true
+	require.NoError(t, e.configure(nil, nil, &primary))
+	require.NoError(t, e.OnReconnectResponse(&livekit.ReconnectResponse{
+		IceServers:          []*livekit.ICEServer{{Urls: []string{"stun:sfu.example.com"}}},
+		ClientConfiguration: &livekit.ClientConfiguration{ForceRelay: livekit.ClientConfigSetting_ENABLED},
+	}))
+	e.setConnected(region)
+	require.True(t, e.requestRecovery(false, nil))
+	defer e.stopRecoveryWorker()
+	e.RefreshICEServers([]*livekit.ICEServer{{
+		Urls: []string{"turns:new.example.com:443"}, Username: "new", Credential: "new",
+	}})
+	started := false
+	e.signalTransport = &legacyResumeTransport{SignalTransport: e.signalTransport, start: func() {
+		started = true
+		for _, peer := range []*PCTransport{e.publisher, e.subscriber} {
+			config := peer.pc.GetConfiguration()
+			require.Equal(t, webrtc.ICETransportPolicyRelay, config.ICETransportPolicy)
+			require.Equal(t, []webrtc.ICEServer{
+				{URLs: []string{"stun:sfu.example.com"}, Credential: ""},
+				{URLs: []string{"turns:new.example.com:443"}, Username: "new", Credential: "new"},
+			}, config.ICEServers)
+		}
+		require.Equal(t, map[string]string{"new.example.com:443": "new.example.com"}, e.iceProxyDialer.serverNames)
+	}}
+	// No remote peer: only exercise the resume up to the connection wait.
+	require.ErrorIs(t, e.resumeConnection(), ErrConnectionTimeout)
+	require.True(t, started)
 }
 
 func TestConnectParamsJSONOmitsICEServers(t *testing.T) {

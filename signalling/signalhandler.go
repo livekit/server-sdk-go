@@ -58,10 +58,10 @@ func (s *signalhandler) HandleMessage(msg proto.Message) error {
 
 	switch payload := rsp.GetMessage().(type) {
 	case *livekit.SignalResponse_Join:
-		s.params.Processor.OnJoinResponse(payload.Join)
+		return s.params.Processor.OnJoinResponse(payload.Join)
 
 	case *livekit.SignalResponse_Reconnect:
-		s.params.Processor.OnReconnectResponse(payload.Reconnect)
+		return s.params.Processor.OnReconnectResponse(payload.Reconnect)
 
 	case *livekit.SignalResponse_Answer:
 		s.params.Processor.OnAnswer(protosignalling.FromProtoSessionDescription(payload.Answer))
