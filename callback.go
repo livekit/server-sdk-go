@@ -194,6 +194,10 @@ type RoomCallback struct {
 	OnSignalReconnecting      func()
 	OnLocalTrackSubscribed    func(publication *LocalTrackPublication, lp *LocalParticipant)
 
+	// OnLocalTrackSubscribedQuality reports changes to the qualities requested by
+	// subscribers, including for single-layer video tracks.
+	OnLocalTrackSubscribedQuality func(publication *LocalTrackPublication, update *livekit.SubscribedQualityUpdate)
+
 	// participant events are sent to the room as well
 	ParticipantCallback
 }
@@ -217,6 +221,8 @@ func NewRoomCallback() *RoomCallback {
 		OnReconnected:             func() {},
 		OnSignalReconnecting:      func() {},
 		OnLocalTrackSubscribed:    func(publication *LocalTrackPublication, lp *LocalParticipant) {},
+
+		OnLocalTrackSubscribedQuality: func(publication *LocalTrackPublication, update *livekit.SubscribedQualityUpdate) {},
 	}
 }
 
@@ -264,6 +270,9 @@ func (cb *RoomCallback) Merge(other *RoomCallback) {
 	}
 	if other.OnLocalTrackSubscribed != nil {
 		cb.OnLocalTrackSubscribed = other.OnLocalTrackSubscribed
+	}
+	if other.OnLocalTrackSubscribedQuality != nil {
+		cb.OnLocalTrackSubscribedQuality = other.OnLocalTrackSubscribedQuality
 	}
 
 	cb.ParticipantCallback.Merge(&other.ParticipantCallback)
