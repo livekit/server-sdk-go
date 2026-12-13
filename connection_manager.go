@@ -165,6 +165,15 @@ func (c *connectionManager) setIncomingRequestParams(
 	c.token = token
 }
 
+// setICEServers replaces the ICE servers given with WithICEServers; the next
+// resume or reconnect uses them
+func (c *connectionManager) setICEServers(servers []*livekit.ICEServer) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.incomingRequestParams.connectParams.ICEServers = servers
+}
+
 func (c *connectionManager) getConnectParams() signalling.ConnectParams {
 	c.mu.RLock()
 	defer c.mu.RUnlock()

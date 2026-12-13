@@ -138,6 +138,23 @@ func TestMakeRTCConfigurationICEServers(t *testing.T) {
 	})
 }
 
+func TestSetICEServersReplacesThem(t *testing.T) {
+	e := &RTCEngine{connectionManager: &connectionManager{
+		incomingRequestParams: connectionRequestParams{connectParams: signalling.ConnectParams{
+			ICEServers: []*livekit.ICEServer{{Urls: []string{"turn:turn.example.com:3478"}, Username: "old", Credential: "old"}},
+		}},
+	}}
+
+	e.connectionManager.setICEServers([]*livekit.ICEServer{{
+		Urls: []string{"turn:turn.example.com:3478"}, Username: "new", Credential: "new",
+	}})
+
+	config := e.makeRTCConfiguration(nil, nil)
+	require.Equal(t, []webrtc.ICEServer{
+		{URLs: []string{"turn:turn.example.com:3478"}, Username: "new", Credential: "new"},
+	}, config.ICEServers)
+}
+
 func TestConnectParamsJSONOmitsICEServers(t *testing.T) {
 	b, err := json.Marshal(signalling.ConnectParams{ICEServers: []*livekit.ICEServer{{
 		Urls: []string{"turn:turn.example.com:3478"}, Username: "user", Credential: "secret",

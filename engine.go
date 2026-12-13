@@ -968,6 +968,13 @@ func (e *RTCEngine) readDataPacket(msg webrtc.DataChannelMessage) (*livekit.Data
 	return dataPacket, err
 }
 
+// RefreshICEServers replaces the ICE servers given with WithICEServers and
+// resumes the connection, so its ICE restart gathers candidates with them
+func (e *RTCEngine) RefreshICEServers(servers []*livekit.ICEServer) {
+	e.connectionManager.setICEServers(servers)
+	e.handleDisconnect("ice servers refreshed", false, nil)
+}
+
 func (e *RTCEngine) handleDisconnect(reason string, fullReconnect bool, regionSettings *livekit.RegionSettings) {
 	e.log.Debugw(
 		"handling disconnect",

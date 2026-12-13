@@ -580,6 +580,14 @@ func (r *Room) JoinWithContextAndToken(ctx context.Context, url, token string, o
 	return nil
 }
 
+// RefreshICEServers replaces the ICE servers given with WithICEServers, e.g. a
+// TURN login about to expire, and resumes the connection with them: the
+// participant stays in the room while ICE restarts on the new servers.
+// A successful resume calls OnSignalReconnecting and OnReconnected.
+func (r *Room) RefreshICEServers(servers []*livekit.ICEServer) {
+	r.engine.RefreshICEServers(servers)
+}
+
 // Disconnect leaves the room, indicating the client initiated the disconnect.
 func (r *Room) Disconnect() {
 	r.DisconnectWithReason(livekit.DisconnectReason_CLIENT_INITIATED)
