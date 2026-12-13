@@ -176,6 +176,37 @@ func TestRefreshICEServersRejectsInvalidReplacement(t *testing.T) {
 	}
 }
 
+func TestRefreshICEServersWithDisableTURN(t *testing.T) {
+	e := NewRTCEngine(false, nil, func() string { return "" }, nil)
+	t.Cleanup(e.Close)
+	e.setIncomingRequestParams(context.Background(), "", "", &signalling.ConnectParams{
+		DisableTURN: true,
+		ICEServers:  []*livekit.ICEServer{{Urls: []string{"stun:old.example.com"}}},
+	}, true, nil)
+	require.NoError(t, e.configure(nil, nil, nil))
+	e.setConnected(nil)
+	require.True(t, e.requestRecovery(false, nil))
+	defer e.stopRecoveryWorker()
+
+	// Neither the mixed entry nor the TURN-only entry needs credentials.
+	servers := []*livekit.ICEServer{
+		{Urls: []string{"stun:new.example.com", "turn:relay.example.com"}},
+		{Urls: []string{"turns:relay.example.com"}},
+	}
+	require.NoError(t, e.RefreshICEServers(servers))
+	require.Equal(t, "turn:relay.example.com", servers[0].Urls[1], "do not modify the caller's URLs")
+	require.ErrorIs(t, e.RefreshICEServers([]*livekit.ICEServer{
+		servers[1],
+		{Urls: []string{"invalid", "turn:relay.example.com"}},
+	}), ErrInvalidParameter)
+	require.NoError(t, e.OnReconnectResponse(&livekit.ReconnectResponse{}))
+	for _, peer := range []*PCTransport{e.publisher, e.subscriber} {
+		require.Equal(t, []webrtc.ICEServer{
+			{URLs: []string{"stun:new.example.com"}, Credential: ""},
+		}, peer.pc.GetConfiguration().ICEServers)
+	}
+}
+
 func TestRefreshICEServersDuringRecovery(t *testing.T) {
 	for _, full := range []bool{false, true} {
 		name := "resume"

@@ -583,8 +583,9 @@ func (r *Room) JoinWithContextAndToken(ctx context.Context, url, token string, o
 // RefreshICEServers replaces the ICE servers given with WithICEServers, e.g. a
 // TURN login about to expire, and resumes the connection with them: the
 // participant stays in the room while ICE restarts on the new servers.
-// Invalid URLs or missing TURN credentials return an error without changing
-// the current servers. Pass nil to clear the additional servers. A successful
+// WithDisableTURN removes TURN/TURNS URLs before validation. Invalid remaining
+// URLs or missing TURN credentials return an error without changing the
+// current servers. Pass nil to clear the additional servers. A successful
 // asynchronous resume calls OnSignalReconnecting and OnReconnected.
 func (r *Room) RefreshICEServers(servers []*livekit.ICEServer) error {
 	return r.engine.RefreshICEServers(servers)

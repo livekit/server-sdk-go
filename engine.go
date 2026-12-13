@@ -982,10 +982,18 @@ func (e *RTCEngine) readDataPacket(msg webrtc.DataChannelMessage) (*livekit.Data
 func (e *RTCEngine) RefreshICEServers(servers []*livekit.ICEServer) error {
 	// Validate before scheduling recovery: retrying a rejected configuration
 	// during a full reconnect would tear down an otherwise working call.
+	disableTURN := e.getConnectParams().DisableTURN
 	next := make([]*livekit.ICEServer, 0, len(servers))
 	for i, server := range servers {
 		if len(server.GetUrls()) == 0 {
 			return fmt.Errorf("%w: ICE server %d has no URLs", ErrInvalidParameter, i)
+		}
+		server = proto.CloneOf(server)
+		if disableTURN {
+			server.Urls = slices.DeleteFunc(server.Urls, isTURNURL)
+			if len(server.Urls) == 0 {
+				continue
+			}
 		}
 		for _, raw := range server.Urls {
 			u, err := stun.ParseURI(raw)
@@ -997,8 +1005,7 @@ func (e *RTCEngine) RefreshICEServers(servers []*livekit.ICEServer) error {
 				return webrtc.ErrNoTurnCredentials
 			}
 		}
-		// Keep the validated snapshot stable until the asynchronous restart.
-		next = append(next, proto.CloneOf(server))
+		next = append(next, server)
 	}
 	if !e.closed.Load() && e.connectionManager.setICEServers(next) {
 		e.startRecoveryWorker()
@@ -1284,13 +1291,17 @@ func (e *RTCEngine) makeRTCConfiguration(iceServers []*livekit.ICEServer, client
 	return configuration, revision
 }
 
+func isTURNURL(raw string) bool {
+	lower := strings.ToLower(raw)
+	return strings.HasPrefix(lower, "turn:") || strings.HasPrefix(lower, "turns:")
+}
+
 func filterTURNServers(iceServers []*livekit.ICEServer) []*livekit.ICEServer {
 	var filtered []*livekit.ICEServer
 	for _, server := range iceServers {
 		var urls []string
 		for _, u := range server.Urls {
-			lower := strings.ToLower(u)
-			if !strings.HasPrefix(lower, "turn:") && !strings.HasPrefix(lower, "turns:") {
+			if !isTURNURL(u) {
 				urls = append(urls, u)
 			}
 		}
