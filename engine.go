@@ -462,7 +462,7 @@ func (e *RTCEngine) configure(
 	e.pclock.Lock()
 	defer e.pclock.Unlock()
 
-	e.iceProxyDialer.setICEServers(iceServers)
+	e.iceProxyDialer.setICEServers(configuration.ICEServers)
 
 	if subscriberPrimary != nil {
 		e.subscriberPrimary = *subscriberPrimary
@@ -1691,7 +1691,7 @@ func (e *RTCEngine) OnReconnectResponse(res *livekit.ReconnectResponse) error {
 	e.pclock.Lock()
 	defer e.pclock.Unlock()
 
-	e.iceProxyDialer.setICEServers(res.IceServers)
+	e.iceProxyDialer.setICEServers(configuration.ICEServers)
 
 	if e.publisher != nil {
 		if err := e.publisher.SetConfiguration(configuration); err != nil {
