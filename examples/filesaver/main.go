@@ -25,12 +25,12 @@ import (
 	"syscall"
 
 	"github.com/pion/rtp/codecs"
-	"github.com/pion/webrtc/v4"
-	"github.com/pion/webrtc/v4/pkg/media"
-	"github.com/pion/webrtc/v4/pkg/media/h264writer"
-	"github.com/pion/webrtc/v4/pkg/media/h265writer"
-	"github.com/pion/webrtc/v4/pkg/media/ivfwriter"
-	"github.com/pion/webrtc/v4/pkg/media/oggwriter"
+	"github.com/pion/webrtc/v5"
+	"github.com/pion/webrtc/v5/pkg/media"
+	"github.com/pion/webrtc/v5/pkg/media/h264writer"
+	"github.com/pion/webrtc/v5/pkg/media/h265writer"
+	"github.com/pion/webrtc/v5/pkg/media/ivfwriter"
+	"github.com/pion/webrtc/v5/pkg/media/oggwriter"
 
 	"github.com/livekit/protocol/logger"
 	lksdk "github.com/livekit/server-sdk-go/v2"

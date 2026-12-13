@@ -24,7 +24,7 @@ import (
 	"testing"
 
 	"github.com/pion/turn/v5"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
 

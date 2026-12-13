@@ -19,7 +19,7 @@ import (
 
 	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/logger"
-	protosignalling "github.com/livekit/protocol/signalling"
+	protosignalling "github.com/livekit/server-sdk-go/v2/internal/protosignalling"
 	"google.golang.org/protobuf/proto"
 )
 
