@@ -23,9 +23,8 @@ import (
 	"time"
 
 	"github.com/pion/stun/v4"
+	"github.com/pion/webrtc/v4"
 	"golang.org/x/net/proxy"
-
-	"github.com/livekit/protocol/livekit"
 )
 
 const turnsProxyHandshakeTimeout = 10 * time.Second
@@ -45,10 +44,10 @@ func (d *turnsProxyDialer) setBase(base proxy.Dialer) {
 	d.mu.Unlock()
 }
 
-func (d *turnsProxyDialer) setICEServers(iceServers []*livekit.ICEServer) {
+func (d *turnsProxyDialer) setICEServers(iceServers []webrtc.ICEServer) {
 	serverNames := make(map[string]string)
 	for _, s := range iceServers {
-		for _, raw := range s.Urls {
+		for _, raw := range s.URLs {
 			u, err := stun.ParseURI(raw)
 			if err != nil || u.Scheme != stun.SchemeTypeTURNS {
 				continue
