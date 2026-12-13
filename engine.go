@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1215,6 +1216,7 @@ func (e *RTCEngine) iceProxyDialerLocked(base proxy.Dialer) proxy.Dialer {
 
 func (e *RTCEngine) makeRTCConfiguration(iceServers []*livekit.ICEServer, clientConfig *livekit.ClientConfiguration) webrtc.Configuration {
 	connParams := e.connectionManager.getConnectParams()
+	iceServers = slices.Concat(iceServers, connParams.ICEServers)
 	if connParams.DisableTURN {
 		iceServers = filterTURNServers(iceServers)
 	}

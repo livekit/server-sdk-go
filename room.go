@@ -189,6 +189,15 @@ func WithDisableTURN() ConnectOption {
 	}
 }
 
+// WithICEServers adds ICE servers to the ones provided by the SFU, e.g. TURN
+// servers with credentials issued outside of LiveKit. They apply on join and
+// on every reconnect. WithDisableTURN removes their TURN/TURNS URLs as well.
+func WithICEServers(servers []*livekit.ICEServer) ConnectOption {
+	return func(p *connParams) {
+		p.ICEServers = servers
+	}
+}
+
 // WithIPv6Only restricts ICE negotiation to IPv6. Only IPv6 local candidates
 // are gathered and sent to the server, and any IPv4 candidates advertised by
 // the server are rejected before being added to the ICE agent. Note that IPv4
