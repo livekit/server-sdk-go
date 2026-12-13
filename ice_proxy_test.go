@@ -40,6 +40,15 @@ func (d *countingDialer) Dial(network, addr string) (net.Conn, error) {
 	return net.Dial(network, addr)
 }
 
+func TestICEProxyDialerIgnoresDTLSOnPlainTCPAddress(t *testing.T) {
+	var d turnsProxyDialer
+	d.setICEServers([]webrtc.ICEServer{
+		{URLs: []string{"turn:relay.example.com:3478?transport=tcp"}},
+		{URLs: []string{"turns:relay.example.com:3478?transport=udp", "turns:relay.example.com:443"}},
+	})
+	require.Equal(t, map[string]string{"relay.example.com:443": "relay.example.com"}, d.serverNames)
+}
+
 func TestICEProxyDialerRelaysThroughTURN(t *testing.T) {
 	// httptest's certificate is valid for 127.0.0.1.
 	certSrv := httptest.NewTLSServer(nil)

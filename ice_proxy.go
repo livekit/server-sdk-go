@@ -49,7 +49,9 @@ func (d *turnsProxyDialer) setICEServers(iceServers []webrtc.ICEServer) {
 	for _, s := range iceServers {
 		for _, raw := range s.URLs {
 			u, err := stun.ParseURI(raw)
-			if err != nil || u.Scheme != stun.SchemeTypeTURNS {
+			// Pion handles DTLS directly. A UDP relay may share an address
+			// with a plain TCP relay that does go through this dialer.
+			if err != nil || u.Scheme != stun.SchemeTypeTURNS || u.Proto != stun.ProtoTypeTCP {
 				continue
 			}
 			// Same address format pion passes to Dial.
