@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/livekit/protocol/livekit"
 )
 
 // Exercise the recovery path without requiring an external TURN provider.
@@ -59,7 +61,10 @@ func TestRefreshICEServersPreservesRPCAndData(t *testing.T) {
 	}
 
 	roundTrip("before")
-	device.RefreshICEServers(nil)
+	require.Error(t, device.RefreshICEServers([]*livekit.ICEServer{{Urls: []string{"turn:relay.example.com"}}}))
+	require.False(t, device.engine.isRecovering())
+	roundTrip("after rejected refresh")
+	require.NoError(t, device.RefreshICEServers(nil))
 	expect(events, "resuming")
 	expect(events, "connected")
 	require.Equal(t, sid, device.LocalParticipant.SID())

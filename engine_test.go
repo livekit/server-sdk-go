@@ -157,6 +157,25 @@ func TestSetICEServersReplacesThem(t *testing.T) {
 	}, config.ICEServers)
 }
 
+func TestRefreshICEServersRejectsInvalidReplacement(t *testing.T) {
+	e := NewRTCEngine(false, nil, func() string { return "" }, nil)
+	t.Cleanup(e.Close)
+	initial := []*livekit.ICEServer{{Urls: []string{"stun:first.example.com"}}}
+	e.setIncomingRequestParams(context.Background(), "", "", &signalling.ConnectParams{ICEServers: initial}, true, nil)
+	e.setConnected(nil)
+	for _, invalid := range []*livekit.ICEServer{
+		nil,
+		{Urls: []string{"invalid"}},
+		{Urls: []string{"turn:relay.example.com"}, Credential: "pass"},
+		{Urls: []string{"turns:relay.example.com"}, Username: "user"},
+	} {
+		require.Error(t, e.RefreshICEServers([]*livekit.ICEServer{initial[0], invalid}))
+		require.Equal(t, initial, e.getConnectParams().ICEServers)
+		require.False(t, e.iceRefreshPending())
+		require.False(t, e.isRecovering())
+	}
+}
+
 func TestRefreshICEServersDuringRecovery(t *testing.T) {
 	for _, full := range []bool{false, true} {
 		name := "resume"
@@ -171,17 +190,19 @@ func TestRefreshICEServersDuringRecovery(t *testing.T) {
 			// Hold the worker slot so we can place each refresh precisely.
 			require.True(t, e.requestRecovery(full, nil))
 			defer e.stopRecoveryWorker()
-			e.RefreshICEServers([]*livekit.ICEServer{{Urls: []string{"stun:first.example.com"}}})
+			require.NoError(t, e.RefreshICEServers([]*livekit.ICEServer{{Urls: []string{"stun:first.example.com"}}}))
 			require.NoError(t, e.configure(nil, nil, nil))
 			if !full {
 				require.NoError(t, e.OnReconnectResponse(&livekit.ReconnectResponse{}))
 			}
 
 			// These arrive after configuration but before the worker settles.
-			e.RefreshICEServers(nil)
-			e.RefreshICEServers([]*livekit.ICEServer{{
+			require.NoError(t, e.RefreshICEServers(nil))
+			latest := []*livekit.ICEServer{{
 				Urls: []string{"turns:last.example.com:443"}, Username: "new", Credential: "new",
-			}})
+			}}
+			require.NoError(t, e.RefreshICEServers(latest))
+			latest[0].Username = "" // caller may reuse the input after return
 			if full {
 				e.setConnected(region)
 			} else {
@@ -233,9 +254,9 @@ func TestRefreshICEServersOnLegacyResume(t *testing.T) {
 	e.setConnected(region)
 	require.True(t, e.requestRecovery(false, nil))
 	defer e.stopRecoveryWorker()
-	e.RefreshICEServers([]*livekit.ICEServer{{
+	require.NoError(t, e.RefreshICEServers([]*livekit.ICEServer{{
 		Urls: []string{"turns:new.example.com:443"}, Username: "new", Credential: "new",
-	}})
+	}}))
 	started := false
 	e.signalTransport = &legacyResumeTransport{SignalTransport: e.signalTransport, start: func() {
 		started = true

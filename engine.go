@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pion/stun/v4"
 	"github.com/pion/webrtc/v4"
 	"go.uber.org/atomic"
 	"golang.org/x/net/proxy"
@@ -977,11 +978,32 @@ func (e *RTCEngine) readDataPacket(msg webrtc.DataChannelMessage) (*livekit.Data
 }
 
 // RefreshICEServers replaces the ICE servers given with WithICEServers and
-// resumes the connection, so its ICE restart gathers candidates with them
-func (e *RTCEngine) RefreshICEServers(servers []*livekit.ICEServer) {
-	if !e.closed.Load() && e.connectionManager.setICEServers(servers) {
+// resumes the connection, so its ICE restart gathers candidates with them.
+func (e *RTCEngine) RefreshICEServers(servers []*livekit.ICEServer) error {
+	// Validate before scheduling recovery: retrying a rejected configuration
+	// during a full reconnect would tear down an otherwise working call.
+	next := make([]*livekit.ICEServer, 0, len(servers))
+	for i, server := range servers {
+		if len(server.GetUrls()) == 0 {
+			return fmt.Errorf("%w: ICE server %d has no URLs", ErrInvalidParameter, i)
+		}
+		for _, raw := range server.Urls {
+			u, err := stun.ParseURI(raw)
+			if err != nil {
+				return fmt.Errorf("%w: invalid URL for ICE server %d", ErrInvalidParameter, i)
+			}
+			if (u.Scheme == stun.SchemeTypeTURN || u.Scheme == stun.SchemeTypeTURNS) &&
+				(server.Username == "" || server.Credential == "") {
+				return webrtc.ErrNoTurnCredentials
+			}
+		}
+		// Keep the validated snapshot stable until the asynchronous restart.
+		next = append(next, proto.CloneOf(server))
+	}
+	if !e.closed.Load() && e.connectionManager.setICEServers(next) {
 		e.startRecoveryWorker()
 	}
+	return nil
 }
 
 func (e *RTCEngine) handleDisconnect(reason string, fullReconnect bool, regionSettings *livekit.RegionSettings) {
