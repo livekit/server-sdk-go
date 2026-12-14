@@ -250,9 +250,13 @@ func (s *signalTransportWebSocket) readWorker(readerClosedCh chan struct{}) {
 	defer func() {
 		s.isStarted.Store(false)
 		s.conn.Store(nil)
-		close(readerClosedCh)
 
+		// Report the close before releasing Close(), which waits on readerClosedCh.
+		// A resume replaces the connection through Close(), so the close of the
+		// replaced connection is always reported while the resume is still running,
+		// and never after it finished, where it would start another recovery.
 		s.params.SignalTransportHandler.OnTransportClose()
+		close(readerClosedCh)
 	}()
 
 	var pendingResponse proto.Message
