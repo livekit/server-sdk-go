@@ -152,6 +152,10 @@ type RTCEngine struct {
 	hasPublish        atomic.Bool
 	closed            atomic.Bool
 
+	// bufferStatusLow, if set, replaces isBufferStatusLow; tests use it to model a data channel
+	// that never drains.
+	bufferStatusLow func(kind livekit.DataPacket_Kind) bool
+
 	dataCryptor *e2ee.DataCryptor // E2EE data channel encryption (nil = disabled)
 
 	iceProxyDialer turnsProxyDialer
@@ -1422,10 +1426,28 @@ func (e *RTCEngine) isBufferStatusLow(kind livekit.DataPacket_Kind) bool {
 	return false
 }
 
-func (e *RTCEngine) waitForBufferStatusLow(kind livekit.DataPacket_Kind) {
-	for !e.isBufferStatusLow(kind) {
+// dataBufferWaitTimeout bounds how long a send waits for a data channel's buffer to drain.
+var dataBufferWaitTimeout = 30 * time.Second
+
+// waitForBufferStatusLow waits for kind's data channel buffer to drain. It gives up with
+// ErrAborted once the engine closes, or ErrDataBufferTimeout after dataBufferWaitTimeout: a
+// channel whose connection has died can stay full for good.
+func (e *RTCEngine) waitForBufferStatusLow(kind livekit.DataPacket_Kind) error {
+	low := e.isBufferStatusLow
+	if e.bufferStatusLow != nil {
+		low = e.bufferStatusLow
+	}
+	deadline := time.Now().Add(dataBufferWaitTimeout)
+	for !low(kind) {
+		if e.closed.Load() {
+			return ErrAborted
+		}
+		if time.Now().After(deadline) {
+			return ErrDataBufferTimeout
+		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	return nil
 }
 
 func (e *RTCEngine) SendAddTrack(addTrack *livekit.AddTrackRequest) error {

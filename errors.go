@@ -43,4 +43,5 @@ var (
 	ErrPublishRequiresSinglePC  = errors.New("WithTrack requires WithSinglePeerConnection() to be enabled")
 	ErrNALTooLarge              = errors.New("length-prefixed NAL exceeds the maximum size")
 	ErrTrackClosed              = errors.New("track is closed")
+	ErrDataBufferTimeout        = errors.New("timed out waiting for the data channel buffer to drain")
 )

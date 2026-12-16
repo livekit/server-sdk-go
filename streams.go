@@ -110,6 +110,9 @@ type baseStreamWriter[T any] struct {
 	lock         sync.Mutex
 
 	writeQueue chan writeTask
+
+	errLock sync.Mutex
+	err     error
 }
 
 func newBaseStreamWriter[T any](engine *RTCEngine, header *protocol.DataStream_Header, streamId string, destinationIdentities []string, totalSize *uint64, onProgress func(progress float64)) *baseStreamWriter[T] {
@@ -186,6 +189,26 @@ func (w *baseStreamWriter[T]) Close() {
 	})
 }
 
+// Err returns the error that stopped the stream's chunks, such as ErrDataBufferTimeout when the
+// data channel never drained, or nil. After an error the writer sends no more chunks, since the
+// receiver can't reassemble a stream with a gap. Check it once Write's onDone has run.
+func (w *baseStreamWriter[T]) Err() error {
+	w.errLock.Lock()
+	defer w.errLock.Unlock()
+	return w.err
+}
+
+func (w *baseStreamWriter[T]) setErr(err error) {
+	if err == nil {
+		return
+	}
+	w.errLock.Lock()
+	defer w.errLock.Unlock()
+	if w.err == nil {
+		w.err = err
+	}
+}
+
 // writes a list of chunks to the stream
 func (w *baseStreamWriter[T]) writeStreamBytes(chunks [][]byte, onDone *func()) {
 	w.lock.Lock()
@@ -194,7 +217,11 @@ func (w *baseStreamWriter[T]) writeStreamBytes(chunks [][]byte, onDone *func()) 
 	for i := 0; i < len(chunks) && !w.closed.IsBroken(); i++ {
 		chunk := chunks[i]
 
-		w.engine.waitForBufferStatusLow(protocol.DataPacket_RELIABLE)
+		if err := w.engine.waitForBufferStatusLow(protocol.DataPacket_RELIABLE); err != nil {
+			w.engine.log.Warnw("could not publish stream chunk", err, "streamID", w.streamId)
+			w.setErr(err)
+			break
+		}
 
 		w.engine.publishStreamChunk(&protocol.DataStream_Chunk{
 			StreamId:   w.streamId,
