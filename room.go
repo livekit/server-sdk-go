@@ -1204,13 +1204,25 @@ func (r *Room) OnDataPacket(identity string, dataPacket DataPacket) {
 }
 
 func (r *Room) OnParticipantUpdate(participants []*livekit.ParticipantInfo) {
+	applied := make([]*livekit.ParticipantInfo, 0, len(participants))
 	for _, pi := range participants {
 		if pi.Sid == r.LocalParticipant.SID() || pi.Identity == r.LocalParticipant.Identity() {
 			r.LocalParticipant.updateInfo(pi)
+			applied = append(applied, pi)
 			continue
 		}
 
 		rp := r.GetParticipantByIdentity(pi.Identity)
+		if rp != nil && rp.SID() != pi.Sid {
+			if pi.State == livekit.ParticipantInfo_DISCONNECTED {
+				// an earlier connection under this identity left; the current one stays
+				continue
+			}
+			// the identity rejoined as a new participant
+			r.OnParticipantDisconnect(rp, livekit.DisconnectReason_DUPLICATE_IDENTITY)
+			rp = nil
+		}
+		applied = append(applied, pi)
 		isNew := rp == nil
 
 		if pi.State == livekit.ParticipantInfo_DISCONNECTED {
@@ -1221,27 +1233,12 @@ func (r *Room) OnParticipantUpdate(participants []*livekit.ParticipantInfo) {
 			r.runParticipantDefers(livekit.ParticipantID(pi.Sid), rp)
 			go r.callback.OnParticipantConnected(rp)
 		} else {
-			oldSid := livekit.ParticipantID(rp.SID())
 			rp.updateInfo(pi)
-			newSid := livekit.ParticipantID(rp.SID())
-			if oldSid != newSid {
-				r.log.Infow(
-					"participant sid update",
-					"participant", rp.Identity(),
-					"sid-old", oldSid,
-					"sid-new", newSid,
-				)
-				r.lock.Lock()
-				delete(r.sidDefers, oldSid)
-				delete(r.sidToIdentity, oldSid)
-				r.sidToIdentity[newSid] = livekit.ParticipantIdentity(rp.Identity())
-				r.lock.Unlock()
-			}
 			r.clearParticipantDefers(livekit.ParticipantID(pi.Sid), pi)
-			r.runParticipantDefers(newSid, rp)
+			r.runParticipantDefers(livekit.ParticipantID(pi.Sid), rp)
 		}
 	}
-	r.remoteDataTracks.HandleParticipantUpdate(participants, r.LocalParticipant.Identity())
+	r.remoteDataTracks.HandleParticipantUpdate(applied, r.LocalParticipant.Identity())
 }
 
 func (r *Room) OnParticipantDisconnect(rp *RemoteParticipant, reason livekit.DisconnectReason) {
