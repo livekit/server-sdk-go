@@ -417,6 +417,8 @@ func ConnectToRoom(url string, info ConnectInfo, callback *RoomCallback, opts ..
 	room := NewRoom(callback)
 	err := room.Join(url, info, opts...)
 	if err != nil {
+		// The caller gets no room to disconnect, so release what NewRoom started here.
+		room.cleanup()
 		return nil, err
 	}
 	return room, nil
@@ -427,6 +429,8 @@ func ConnectToRoomWithToken(url, token string, callback *RoomCallback, opts ...C
 	room := NewRoom(callback)
 	err := room.JoinWithToken(url, token, opts...)
 	if err != nil {
+		// The caller gets no room to disconnect, so release what NewRoom started here.
+		room.cleanup()
 		return nil, err
 	}
 	return room, nil
@@ -476,7 +480,8 @@ func (r *Room) PrepareConnection(url, token string, opts ...ConnectOption) error
 	return r.regionURLProvider.RefreshRegionSettings(cloudHostname, token, params.preferredRegion.GetRegion())
 }
 
-// Join - joins the room with default permissions
+// Join - joins the room with default permissions. If it fails, call Disconnect to release the
+// room's resources, or use ConnectToRoom, which does.
 func (r *Room) Join(url string, info ConnectInfo, opts ...ConnectOption) error {
 	return r.JoinWithContext(context.Background(), url, info, opts...)
 }
