@@ -8,8 +8,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/pion/webrtc/v4"
-	"github.com/pion/webrtc/v4/pkg/media"
+	"github.com/pion/webrtc/v5"
+	"github.com/pion/webrtc/v5/pkg/media"
 
 	"github.com/livekit/protocol/auth"
 	"github.com/livekit/protocol/logger"

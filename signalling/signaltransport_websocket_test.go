@@ -1,0 +1,97 @@
+// Copyright 2026 LiveKit, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package signalling
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/livekit/protocol/livekit"
+	"github.com/livekit/protocol/logger"
+	"github.com/pion/webrtc/v5"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
+)
+
+type recordingSignalHandler struct{}
+
+func (recordingSignalHandler) SetLogger(logger.Logger)           {}
+func (recordingSignalHandler) HandleMessage(proto.Message) error { return nil }
+
+// slowCloseHandler records closes only after a delay, so a close reported after
+// Close() returned is not counted yet when the test checks.
+type slowCloseHandler struct {
+	closes atomic.Int32
+}
+
+func (h *slowCloseHandler) OnTransportClose() {
+	time.Sleep(100 * time.Millisecond)
+	h.closes.Add(1)
+}
+
+// startJoinServer accepts signal connections, sends a JoinResponse on each and
+// keeps it open until the client closes it.
+func startJoinServer(t *testing.T) string {
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		join, _ := proto.Marshal(&livekit.SignalResponse{
+			Message: &livekit.SignalResponse_Join{Join: &livekit.JoinResponse{}},
+		})
+		if conn.WriteMessage(websocket.BinaryMessage, join) != nil {
+			return
+		}
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(server.Close)
+	return "ws" + strings.TrimPrefix(server.URL, "http")
+}
+
+// A resume replaces the signal connection through Close(). The close of the
+// replaced connection must be reported before Close() returns, so the engine
+// sees it while the resume is still running rather than after it finished.
+func TestCloseIsReportedBeforeCloseReturns(t *testing.T) {
+	url := startJoinServer(t)
+	log := logger.GetLogger()
+	handler := &slowCloseHandler{}
+	transport := NewSignalTransportWebSocket(SignalTransportWebSocketParams{
+		Logger:                 log,
+		Signalling:             NewSignalling(SignallingParams{Logger: log}),
+		SignalHandler:          recordingSignalHandler{},
+		SignalTransportHandler: handler,
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, transport.Join(ctx, url, "token", ConnectParams{}, nil, webrtc.SessionDescription{}))
+	transport.Start()
+
+	transport.Close()
+	require.Equal(t, int32(1), handler.closes.Load(), "the close was reported after Close() returned")
+}

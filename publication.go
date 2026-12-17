@@ -23,7 +23,7 @@ import (
 	"time"
 
 	"github.com/pion/rtcp"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 	"go.uber.org/atomic"
 	"google.golang.org/protobuf/proto"
 
