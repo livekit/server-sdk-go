@@ -172,13 +172,17 @@ func (c *connectionManager) setIncomingRequestParams(
 
 // setICEServers replaces the additional servers and reports whether the caller
 // must start the recovery worker.
-func (c *connectionManager) setICEServers(servers []*livekit.ICEServer) bool {
+func (c *connectionManager) setICEServers(servers []*livekit.ICEServer) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if c.state == connectionManagerStateInitial || c.state == connectionManagerStateClosed {
+		return false, ErrNoPeerConnection
+	}
+
 	c.incomingRequestParams.connectParams.ICEServers = servers
 	c.iceRevision++
-	return c.requestRecoveryLocked(false, nil)
+	return c.requestRecoveryLocked(false, nil), nil
 }
 
 func (c *connectionManager) getConnectParams() signalling.ConnectParams {

@@ -980,6 +980,10 @@ func (e *RTCEngine) readDataPacket(msg webrtc.DataChannelMessage) (*livekit.Data
 // RefreshICEServers replaces the ICE servers given with WithICEServers and
 // resumes the connection, so its ICE restart gathers candidates with them.
 func (e *RTCEngine) RefreshICEServers(servers []*livekit.ICEServer) error {
+	if e.closed.Load() {
+		return ErrNoPeerConnection
+	}
+
 	// Validate before scheduling recovery: retrying a rejected configuration
 	// during a full reconnect would tear down an otherwise working call.
 	disableTURN := e.getConnectParams().DisableTURN
@@ -1007,7 +1011,11 @@ func (e *RTCEngine) RefreshICEServers(servers []*livekit.ICEServer) error {
 		}
 		next = append(next, server)
 	}
-	if !e.closed.Load() && e.connectionManager.setICEServers(next) {
+	startWorker, err := e.connectionManager.setICEServers(next)
+	if err != nil {
+		return err
+	}
+	if startWorker {
 		e.startRecoveryWorker()
 	}
 	return nil

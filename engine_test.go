@@ -108,6 +108,32 @@ func TestFilterTURNServers(t *testing.T) {
 	}
 }
 
+func TestWithICEServersCopiesInput(t *testing.T) {
+	servers := []*livekit.ICEServer{{
+		Urls: []string{"turn:relay.example.com"}, Username: "user", Credential: "original",
+	}}
+	opt := WithICEServers(servers)
+	servers[0].Credential = "changed"
+	servers[0].Urls[0] = "turn:changed.example.com"
+	servers[0] = nil
+
+	params := &connParams{ConnectParams: &signalling.ConnectParams{}}
+	opt(params)
+	require.Len(t, params.ICEServers, 1)
+	require.NotNil(t, params.ICEServers[0])
+	require.Equal(t, "original", params.ICEServers[0].Credential)
+	require.Equal(t, []string{"turn:relay.example.com"}, params.ICEServers[0].Urls)
+}
+
+func TestJoinRejectsNilICEServer(t *testing.T) {
+	room := NewRoom(nil)
+	t.Cleanup(room.Disconnect)
+	err := room.JoinWithToken("", "", WithICEServers([]*livekit.ICEServer{
+		{Urls: []string{"stun:relay.example.com"}}, nil,
+	}))
+	require.ErrorIs(t, err, ErrInvalidParameter)
+}
+
 func TestMakeRTCConfigurationICEServers(t *testing.T) {
 	sfu := []*livekit.ICEServer{{Urls: []string{"stun:stun.l.google.com:19302"}}}
 	extra := []*livekit.ICEServer{{
@@ -147,14 +173,27 @@ func TestSetICEServersReplacesThem(t *testing.T) {
 		}},
 	}}
 
-	e.connectionManager.setICEServers([]*livekit.ICEServer{{
+	e.state = connectionManagerStateResuming
+	e.recovering = true
+	require.NoError(t, e.RefreshICEServers([]*livekit.ICEServer{{
 		Urls: []string{"turn:turn.example.com:3478"}, Username: "new", Credential: "new",
-	}})
+	}}))
 
 	config, _ := e.makeRTCConfiguration(nil, nil)
 	require.Equal(t, []webrtc.ICEServer{
 		{URLs: []string{"turn:turn.example.com:3478"}, Username: "new", Credential: "new"},
 	}, config.ICEServers)
+}
+
+func TestRefreshICEServersRejectsDisconnectedRoom(t *testing.T) {
+	room := NewRoom(nil)
+	servers := []*livekit.ICEServer{{Urls: []string{"stun:relay.example.com"}}}
+	require.ErrorIs(t, room.RefreshICEServers(servers), ErrNoPeerConnection)
+	room.Disconnect()
+	require.ErrorIs(t, room.RefreshICEServers(servers), ErrNoPeerConnection)
+	require.Empty(t, room.engine.getConnectParams().ICEServers)
+	require.False(t, room.engine.iceRefreshPending())
+	require.False(t, room.engine.isRecovering())
 }
 
 func TestRefreshICEServersRejectsInvalidReplacement(t *testing.T) {
