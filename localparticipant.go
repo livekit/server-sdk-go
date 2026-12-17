@@ -450,6 +450,7 @@ func (p *LocalParticipant) handleSubscribedQualityUpdate(subscribedQualityUpdate
 			}
 		}()
 	}
+	p.roomCallback.OnLocalTrackSubscribedQuality(trackPublication, subscribedQualityUpdate)
 }
 
 func (p *LocalParticipant) handleSubscribedAudioCodecUpdate(subscribedAudioCodecUpdate *livekit.SubscribedAudioCodecUpdate) {

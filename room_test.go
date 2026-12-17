@@ -8,6 +8,34 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestLocalTrackSubscribedQuality(t *testing.T) {
+	pub := &LocalTrackPublication{}
+	pub.updateInfo(&livekit.TrackInfo{Sid: "video", Type: livekit.TrackType_VIDEO, MimeType: "video/H264"})
+	update := &livekit.SubscribedQualityUpdate{
+		TrackSid: pub.SID(),
+		SubscribedCodecs: []*livekit.SubscribedCodec{{
+			Codec: "h264",
+			Qualities: []*livekit.SubscribedQuality{
+				{Quality: livekit.VideoQuality_HIGH, Enabled: false},
+			},
+		}},
+	}
+	calls := 0
+	room := NewRoom(&RoomCallback{
+		OnLocalTrackSubscribedQuality: func(publication *LocalTrackPublication, got *livekit.SubscribedQualityUpdate) {
+			calls++
+			require.Same(t, pub, publication)
+			require.Same(t, update, got)
+		},
+	})
+	room.LocalParticipant.addPublication(pub)
+	room.OnSubscribedQualityUpdate(update)
+	require.Equal(t, 1, calls)
+
+	room.OnSubscribedQualityUpdate(&livekit.SubscribedQualityUpdate{TrackSid: "unknown"})
+	require.Equal(t, 1, calls)
+}
+
 func TestOnSpeakersChanged(t *testing.T) {
 	room := NewRoom(nil)
 
