@@ -6,7 +6,7 @@ import (
 	"github.com/livekit/media-sdk"
 	"github.com/pion/rtp"
 	"github.com/pion/sdp/v3"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 	"go.uber.org/atomic"
 )
 

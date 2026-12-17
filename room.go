@@ -189,6 +189,20 @@ func WithDisableTURN() ConnectOption {
 	}
 }
 
+// WithICEServers adds ICE servers to the ones provided by the SFU, e.g. TURN
+// servers with credentials issued outside of LiveKit. They apply on join and
+// on every reconnect. WithDisableTURN removes their TURN/TURNS URLs as well.
+// The option snapshots the servers and their URLs when it is created.
+func WithICEServers(servers []*livekit.ICEServer) ConnectOption {
+	snapshot := make([]*livekit.ICEServer, len(servers))
+	for i, server := range servers {
+		snapshot[i] = proto.CloneOf(server)
+	}
+	return func(p *connParams) {
+		p.ICEServers = snapshot
+	}
+}
+
 // WithIPv6Only restricts ICE negotiation to IPv6. Only IPv6 local candidates
 // are gathered and sent to the server, and any IPv4 candidates advertised by
 // the server are rejected before being added to the ICE agent. Note that IPv4
@@ -415,18 +429,20 @@ func NewRoom(callback *RoomCallback) *Room {
 // ConnectToRoom creates and joins the room
 func ConnectToRoom(url string, info ConnectInfo, callback *RoomCallback, opts ...ConnectOption) (*Room, error) {
 	room := NewRoom(callback)
-	err := room.Join(url, info, opts...)
-	if err != nil {
-		return nil, err
-	}
-	return room, nil
+	return finishRoomJoin(room, room.Join(url, info, opts...))
 }
 
 // ConnectToRoomWithToken creates and joins the room
 func ConnectToRoomWithToken(url, token string, callback *RoomCallback, opts ...ConnectOption) (*Room, error) {
 	room := NewRoom(callback)
-	err := room.JoinWithToken(url, token, opts...)
+	return finishRoomJoin(room, room.JoinWithToken(url, token, opts...))
+}
+
+// Only the connection helpers own the room on failure. Callers of Join
+// on an existing room can retry after correcting invalid options.
+func finishRoomJoin(room *Room, err error) (*Room, error) {
 	if err != nil {
+		room.cleanup()
 		return nil, err
 	}
 	return room, nil
@@ -523,6 +539,12 @@ func (r *Room) JoinWithContextAndToken(ctx context.Context, url, token string, o
 		opt(params)
 	}
 
+	for i, server := range params.ICEServers {
+		if server == nil {
+			return fmt.Errorf("%w: ICE server %d is nil", ErrInvalidParameter, i)
+		}
+	}
+
 	r.engine.setIncomingRequestParams(ctx, url, token, params.ConnectParams, params.DisableRegionDiscovery, params.preferredRegion)
 
 	if params.Logger != nil {
@@ -569,6 +591,18 @@ func (r *Room) JoinWithContextAndToken(ctx context.Context, url, token string, o
 	}
 
 	return nil
+}
+
+// RefreshICEServers replaces the ICE servers given with WithICEServers, e.g. a
+// TURN login about to expire, and resumes the connection with them: the
+// participant stays in the room while ICE restarts on the new servers.
+// WithDisableTURN removes TURN/TURNS URLs before validation. Invalid remaining
+// URLs or missing TURN credentials return an error without changing the
+// current servers. Pass nil to clear the additional servers. A successful
+// asynchronous resume calls OnSignalReconnecting and OnReconnected.
+// Before joining or after disconnecting, it returns ErrNoPeerConnection.
+func (r *Room) RefreshICEServers(servers []*livekit.ICEServer) error {
+	return r.engine.RefreshICEServers(servers)
 }
 
 // Disconnect leaves the room, indicating the client initiated the disconnect.

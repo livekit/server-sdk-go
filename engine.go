@@ -20,10 +20,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/pion/stun/v4"
 	"github.com/pion/webrtc/v5"
 	"go.uber.org/atomic"
 	"golang.org/x/net/proxy"
@@ -155,6 +157,10 @@ type RTCEngine struct {
 	dataCryptor *e2ee.DataCryptor // E2EE data channel encryption (nil = disabled)
 
 	iceProxyDialer turnsProxyDialer
+	// Keep the SFU inputs separate from application servers for resumes
+	// without a ReconnectResponse. Guarded by pclock.
+	sfuICEServers   []*livekit.ICEServer
+	sfuClientConfig *livekit.ClientConfiguration
 
 	onClose     []func()
 	onCloseLock sync.Mutex
@@ -451,8 +457,6 @@ func (e *RTCEngine) configure(
 	subscriberPrimary *bool,
 ) error {
 	e.log.Debugw("Using ICE servers", "servers", iceServers)
-	configuration := e.makeRTCConfiguration(iceServers, clientConfig)
-
 	// reset reliable message sequence
 	e.reliableMsgLock.Lock()
 	e.reliableMsgSeq = 1
@@ -461,14 +465,17 @@ func (e *RTCEngine) configure(
 	e.pclock.Lock()
 	defer e.pclock.Unlock()
 
-	e.iceProxyDialer.setICEServers(iceServers)
-
+	e.sfuICEServers, e.sfuClientConfig = iceServers, clientConfig
 	if subscriberPrimary != nil {
 		e.subscriberPrimary = *subscriberPrimary
 	}
 
+	configuration, revision := e.makeRTCConfiguration(iceServers, clientConfig)
+	e.iceProxyDialer.setICEServers(configuration.ICEServers)
 	if e.publisher != nil {
-		setConfiguration(e.publisher, configuration)
+		if err := e.publisher.SetConfiguration(configuration); err != nil {
+			return err
+		}
 	} else {
 		if err := e.createPublisherPCLocked(configuration); err != nil {
 			return err
@@ -476,13 +483,16 @@ func (e *RTCEngine) configure(
 	}
 
 	if e.subscriber != nil {
-		setConfiguration(e.subscriber, configuration)
+		if err := e.subscriber.SetConfiguration(configuration); err != nil {
+			return err
+		}
 	} else {
 		if err := e.createSubscriberPCLocked(configuration); err != nil {
 			return err
 		}
 	}
 
+	e.markICEApplied(revision)
 	return nil
 }
 
@@ -967,6 +977,50 @@ func (e *RTCEngine) readDataPacket(msg webrtc.DataChannelMessage) (*livekit.Data
 	return dataPacket, err
 }
 
+// RefreshICEServers replaces the ICE servers given with WithICEServers and
+// resumes the connection, so its ICE restart gathers candidates with them.
+func (e *RTCEngine) RefreshICEServers(servers []*livekit.ICEServer) error {
+	if e.closed.Load() || e.connectionManager.currentState() == connectionManagerStateInitial {
+		return ErrNoPeerConnection
+	}
+
+	// Validate before scheduling recovery: retrying a rejected configuration
+	// during a full reconnect would tear down an otherwise working call.
+	disableTURN := e.getConnectParams().DisableTURN
+	next := make([]*livekit.ICEServer, 0, len(servers))
+	for i, server := range servers {
+		if len(server.GetUrls()) == 0 {
+			return fmt.Errorf("%w: ICE server %d has no URLs", ErrInvalidParameter, i)
+		}
+		server = proto.CloneOf(server)
+		if disableTURN {
+			server.Urls = slices.DeleteFunc(server.Urls, isTURNURL)
+			if len(server.Urls) == 0 {
+				continue
+			}
+		}
+		for _, raw := range server.Urls {
+			u, err := stun.ParseURI(raw)
+			if err != nil {
+				return fmt.Errorf("%w: invalid URL for ICE server %d", ErrInvalidParameter, i)
+			}
+			if (u.Scheme == stun.SchemeTypeTURN || u.Scheme == stun.SchemeTypeTURNS) &&
+				(server.Username == "" || server.Credential == "") {
+				return webrtc.ErrNoTurnCredentials
+			}
+		}
+		next = append(next, server)
+	}
+	startWorker, err := e.connectionManager.setICEServers(next)
+	if err != nil {
+		return err
+	}
+	if startWorker {
+		e.startRecoveryWorker()
+	}
+	return nil
+}
+
 func (e *RTCEngine) handleDisconnect(reason string, fullReconnect bool, regionSettings *livekit.RegionSettings) {
 	e.log.Debugw(
 		"handling disconnect",
@@ -993,6 +1047,10 @@ func (e *RTCEngine) handleDisconnect(reason string, fullReconnect bool, regionSe
 		return
 	}
 
+	e.startRecoveryWorker()
+}
+
+func (e *RTCEngine) startRecoveryWorker() {
 	go func() {
 		reconnectCount := 0
 		for reconnectCount < maxReconnectCount && !e.closed.Load() {
@@ -1117,6 +1175,16 @@ func (e *RTCEngine) resumeConnection() error {
 			continue
 		}
 
+		// Older servers can resume without a ReconnectResponse. Apply any
+		// pending refresh before a queued offer or our own restart can gather.
+		if e.iceRefreshPending() {
+			e.pclock.Lock()
+			err = e.applyICEConfigurationLocked()
+			e.pclock.Unlock()
+			if err != nil {
+				return err
+			}
+		}
 		e.signalTransport.Start()
 
 		// send offer if publisher enabled
@@ -1213,8 +1281,9 @@ func (e *RTCEngine) iceProxyDialerLocked(base proxy.Dialer) proxy.Dialer {
 	return &e.iceProxyDialer
 }
 
-func (e *RTCEngine) makeRTCConfiguration(iceServers []*livekit.ICEServer, clientConfig *livekit.ClientConfiguration) webrtc.Configuration {
-	connParams := e.connectionManager.getConnectParams()
+func (e *RTCEngine) makeRTCConfiguration(iceServers []*livekit.ICEServer, clientConfig *livekit.ClientConfiguration) (webrtc.Configuration, uint64) {
+	connParams, revision := e.getConnectParamsWithICERevision()
+	iceServers = slices.Concat(iceServers, connParams.ICEServers)
 	if connParams.DisableTURN {
 		iceServers = filterTURNServers(iceServers)
 	}
@@ -1227,7 +1296,12 @@ func (e *RTCEngine) makeRTCConfiguration(iceServers []*livekit.ICEServer, client
 		clientConfig.GetForceRelay() == livekit.ClientConfigSetting_ENABLED {
 		configuration.ICETransportPolicy = webrtc.ICETransportPolicyRelay
 	}
-	return configuration
+	return configuration, revision
+}
+
+func isTURNURL(raw string) bool {
+	lower := strings.ToLower(raw)
+	return strings.HasPrefix(lower, "turn:") || strings.HasPrefix(lower, "turns:")
 }
 
 func filterTURNServers(iceServers []*livekit.ICEServer) []*livekit.ICEServer {
@@ -1235,8 +1309,7 @@ func filterTURNServers(iceServers []*livekit.ICEServer) []*livekit.ICEServer {
 	for _, server := range iceServers {
 		var urls []string
 		for _, u := range server.Urls {
-			lower := strings.ToLower(u)
-			if !strings.HasPrefix(lower, "turn:") && !strings.HasPrefix(lower, "turns:") {
+			if !isTURNURL(u) {
 				urls = append(urls, u)
 			}
 		}
@@ -1677,12 +1750,16 @@ func (e *RTCEngine) OnJoinResponse(res *livekit.JoinResponse) error {
 }
 
 func (e *RTCEngine) OnReconnectResponse(res *livekit.ReconnectResponse) error {
-	configuration := e.makeRTCConfiguration(res.IceServers, res.ClientConfiguration)
-
 	e.pclock.Lock()
 	defer e.pclock.Unlock()
 
-	e.iceProxyDialer.setICEServers(res.IceServers)
+	e.sfuICEServers, e.sfuClientConfig = res.IceServers, res.ClientConfiguration
+	return e.applyICEConfigurationLocked()
+}
+
+func (e *RTCEngine) applyICEConfigurationLocked() error {
+	configuration, revision := e.makeRTCConfiguration(e.sfuICEServers, e.sfuClientConfig)
+	e.iceProxyDialer.setICEServers(configuration.ICEServers)
 
 	if e.publisher != nil {
 		if err := e.publisher.SetConfiguration(configuration); err != nil {
@@ -1698,6 +1775,7 @@ func (e *RTCEngine) OnReconnectResponse(res *livekit.ReconnectResponse) error {
 		}
 	}
 
+	e.markICEApplied(revision)
 	return nil
 }
 
@@ -1856,12 +1934,6 @@ func (e *RTCEngine) OnDataTrackSubscriberHandles(dataTrackSubscriberHandles *liv
 }
 
 // ------------------------------------
-
-func setConfiguration(pcTransport *PCTransport, configuration webrtc.Configuration) {
-	if pcTransport != nil {
-		pcTransport.SetConfiguration(configuration)
-	}
-}
 
 func waitUntilConnected(ctx context.Context, d time.Duration, test func() bool) error {
 	if test() {

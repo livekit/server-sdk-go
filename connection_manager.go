@@ -112,6 +112,11 @@ type connectionManager struct {
 
 	incomingRequestParams connectionRequestParams
 
+	// A refresh can arrive after a recovery attempt has read its ICE servers.
+	// Only the revision installed on the peer connections is acknowledged.
+	iceRevision        uint64
+	appliedICERevision uint64
+
 	token string
 
 	connectedRegion *livekit.RegionInfo
@@ -165,11 +170,45 @@ func (c *connectionManager) setIncomingRequestParams(
 	c.token = token
 }
 
+// setICEServers replaces the additional servers and reports whether the caller
+// must start the recovery worker.
+func (c *connectionManager) setICEServers(servers []*livekit.ICEServer) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.state == connectionManagerStateInitial || c.state == connectionManagerStateClosed {
+		return false, ErrNoPeerConnection
+	}
+
+	c.incomingRequestParams.connectParams.ICEServers = servers
+	c.iceRevision++
+	return c.requestRecoveryLocked(false, nil), nil
+}
+
 func (c *connectionManager) getConnectParams() signalling.ConnectParams {
+	params, _ := c.getConnectParamsWithICERevision()
+	return params
+}
+
+func (c *connectionManager) getConnectParamsWithICERevision() (signalling.ConnectParams, uint64) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
-	return c.incomingRequestParams.connectParams
+	return c.incomingRequestParams.connectParams, c.iceRevision
+}
+
+func (c *connectionManager) markICEApplied(revision uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.appliedICERevision = revision
+}
+
+func (c *connectionManager) iceRefreshPending() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.appliedICERevision != c.iceRevision
 }
 
 func (c *connectionManager) getConnectTimeout() time.Duration {
@@ -326,6 +365,10 @@ func (c *connectionManager) requestRecovery(fullReconnect bool, regionSettings *
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	return c.requestRecoveryLocked(fullReconnect, regionSettings)
+}
+
+func (c *connectionManager) requestRecoveryLocked(fullReconnect bool, regionSettings *livekit.RegionSettings) bool {
 	if fullReconnect {
 		c.setReconnectingLocked(regionSettings)
 	} else {
@@ -348,6 +391,11 @@ func (c *connectionManager) recoveryWorkerShouldContinue() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	// Coalesce refreshes that missed the last configuration into one more
+	// resume. Never downgrade a pending full reconnect or reopen a closed room.
+	if c.state == connectionManagerStateConnected && c.appliedICERevision != c.iceRevision {
+		c.setResumingLocked(nil)
+	}
 	if c.needsRecoveryLocked() {
 		return true
 	}
