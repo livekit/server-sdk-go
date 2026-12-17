@@ -12,7 +12,7 @@ import (
 	"github.com/livekit/media-sdk/opus"
 	protoLogger "github.com/livekit/protocol/logger"
 	"github.com/livekit/protocol/utils/hwstats"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 	"go.uber.org/atomic"
 
 	lksdk "github.com/livekit/server-sdk-go/v2"
@@ -73,6 +73,9 @@ type PCMLocalTrack struct {
 	muted atomic.Bool
 	bound atomic.Bool
 
+	// RFC 6464 level of the frame being encoded, sent with every packet.
+	audioLevel atomic.Uint32
+
 	logger         protoLogger.Logger
 	enableStats    bool
 	loggingEnabled bool
@@ -120,9 +123,9 @@ func NewPCMLocalTrack(
 	var opusWriter media.WriteCloser[opus.Sample]
 	if params.Encryptor != nil {
 		encryptionHandler := newEncryptionHandler(track, params.Encryptor, sourceSampleRate)
-		opusWriter = media.FromSampleWriter[opus.Sample](encryptionHandler, sourceSampleRate, defaultPCMFrameDuration)
+		opusWriter = media.FromSampleWriter[opus.Sample](webrtcV4SampleWriter{encryptionHandler}, sourceSampleRate, defaultPCMFrameDuration)
 	} else {
-		opusWriter = media.FromSampleWriter[opus.Sample](track, DefaultOpusSampleRate, defaultPCMFrameDuration)
+		opusWriter = media.FromSampleWriter[opus.Sample](webrtcV4SampleWriter{track}, DefaultOpusSampleRate, defaultPCMFrameDuration)
 	}
 	// pcmWriter encodes opus samples from PCM16 samples and writes them to opusWriter
 	pcmWriter, err := opus.Encode(opusWriter, sourceChannels, logger)
@@ -168,12 +171,24 @@ func NewPCMLocalTrack(
 		},
 	}
 
+	t.audioLevel.Store(silentAudioLevel)
 	t.cond = sync.NewCond(&t.mu)
 	t.emptyBufCond = sync.NewCond(&t.emptyBufMu)
 	return t, nil
 }
 
 func (t *PCMLocalTrack) Bind(trackLocal webrtc.TrackLocalContext) (webrtc.RTPCodecParameters, error) {
+	if id := audioLevelExtensionID(trackLocal.HeaderExtensions()); id != 0 {
+		trackLocal = &audioLevelContext{
+			TrackLocalContext: trackLocal,
+			writer: &audioLevelWriter{
+				TrackLocalWriter: trackLocal.WriteStream(),
+				extensionID:      id,
+				level:            &t.audioLevel,
+			},
+		}
+	}
+
 	parameters, err := t.TrackLocalStaticSample.Bind(trackLocal)
 	if err == nil {
 		t.bound.Store(true)
@@ -256,6 +271,7 @@ func (t *PCMLocalTrack) processSamples() {
 		t.mu.Unlock()
 
 		if frame != nil {
+			t.audioLevel.Store(uint32(pcm16AudioLevel(frame)))
 			t.resampledPCMWriter.WriteSample(frame)
 			if snapshot != nil {
 				t.emitLogSnapshot(snapshot)

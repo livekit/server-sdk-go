@@ -26,7 +26,7 @@ import (
 	"time"
 
 	"github.com/pion/stun/v4"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 	"go.uber.org/atomic"
 	"golang.org/x/net/proxy"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -34,7 +34,7 @@ import (
 
 	"github.com/livekit/protocol/livekit"
 	protoLogger "github.com/livekit/protocol/logger"
-	protosignalling "github.com/livekit/protocol/signalling"
+	protosignalling "github.com/livekit/server-sdk-go/v2/internal/protosignalling"
 
 	"github.com/livekit/server-sdk-go/v2/e2ee"
 	"github.com/livekit/server-sdk-go/v2/internal/datatrack"

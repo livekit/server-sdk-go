@@ -1,6 +1,6 @@
 package lksdk
 
-import "github.com/pion/webrtc/v4"
+import "github.com/pion/webrtc/v5"
 
 type TrackLocalWithCodec interface {
 	webrtc.TrackLocal

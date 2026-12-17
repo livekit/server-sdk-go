@@ -23,7 +23,7 @@ import (
 	"time"
 
 	"github.com/pion/stun/v4"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 	"golang.org/x/net/proxy"
 )
 
