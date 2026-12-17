@@ -95,7 +95,13 @@ type StreamBytesOptions struct {
 type writeTask struct {
 	chunks [][]byte
 	onDone *func()
+	// started is closed once the worker holds the writer's lock for this task.
+	started chan struct{}
 }
+
+// streamTrailerInterrupted is the trailer reason for a stream that ended before all of its data
+// was sent; an empty reason means an expected end.
+const streamTrailerInterrupted = "interrupted"
 
 type baseStreamWriter[T any] struct {
 	engine                *RTCEngine
@@ -108,8 +114,12 @@ type baseStreamWriter[T any] struct {
 	bytesWritten uint64
 	closed       core.Fuse
 	lock         sync.Mutex
+	ended        bool // the trailer has been sent; guarded by lock
 
 	writeQueue chan writeTask
+
+	errLock sync.Mutex
+	err     error
 }
 
 func newBaseStreamWriter[T any](engine *RTCEngine, header *protocol.DataStream_Header, streamId string, destinationIdentities []string, totalSize *uint64, onProgress func(progress float64)) *baseStreamWriter[T] {
@@ -122,7 +132,7 @@ func newBaseStreamWriter[T any](engine *RTCEngine, header *protocol.DataStream_H
 		writeQueue:            make(chan writeTask),
 	}
 
-	engine.publishStreamHeader(header, destinationIdentities)
+	base.setErr(engine.publishStreamHeader(header, destinationIdentities))
 
 	go base.processWriteQueue()
 	return base
@@ -133,12 +143,13 @@ func (w *baseStreamWriter[T]) processWriteQueue() {
 	for {
 		select {
 		case task := <-w.writeQueue:
-			w.writeStreamBytes(task.chunks, task.onDone)
+			w.writeStreamBytes(task)
 		case <-w.closed.Watch():
 			// Drain any pending tasks - close sends a trailer and no data should be sent after that
 			for {
 				select {
-				case <-w.writeQueue:
+				case task := <-w.writeQueue:
+					close(task.started)
 				default:
 					return
 				}
@@ -149,7 +160,9 @@ func (w *baseStreamWriter[T]) processWriteQueue() {
 
 // Write data to the stream, data can be a byte slice or a string
 // depending on the type of the stream writer
-// onDone is a callback function that will be called when the data provided is written to the stream
+// onDone is a callback function that will be called when the data provided is written to the stream.
+// Write returns once the writer has started on the data, so a Close after Write returns sends the
+// trailer after it.
 func (w *baseStreamWriter[T]) Write(data T, onDone *func()) {
 	if w.closed.IsBroken() {
 		return
@@ -159,13 +172,15 @@ func (w *baseStreamWriter[T]) Write(data T, onDone *func()) {
 	switch v := any(data).(type) {
 	case []byte:
 		task = writeTask{
-			chunks: chunkBytes(v),
-			onDone: onDone,
+			chunks:  chunkBytes(v),
+			onDone:  onDone,
+			started: make(chan struct{}),
 		}
 	case string:
 		task = writeTask{
-			chunks: chunkUtf8String(v),
-			onDone: onDone,
+			chunks:  chunkUtf8String(v),
+			onDone:  onDone,
+			started: make(chan struct{}),
 		}
 	default:
 		return
@@ -173,34 +188,69 @@ func (w *baseStreamWriter[T]) Write(data T, onDone *func()) {
 
 	select {
 	case w.writeQueue <- task:
+		<-task.started
 	case <-w.closed.Watch():
 	}
 }
 
-// Close the stream, this will send a stream trailer to notify the receiver that the stream is closed
+// Close the stream, this will send a stream trailer to notify the receiver that the stream is closed.
+// It waits for a write in progress, which includes every Write that has returned. If a send failed
+// before Close, the trailer's reason is "interrupted", so the receiver can tell the stream is
+// incomplete.
 func (w *baseStreamWriter[T]) Close() {
 	w.closed.Once(func() {
 		w.lock.Lock()
-		w.engine.publishStreamTrailer(w.streamId, w.destinationIdentities)
+		w.ended = true
+		var reason string
+		if w.Err() != nil {
+			reason = streamTrailerInterrupted
+		}
+		w.setErr(w.engine.publishStreamTrailer(w.streamId, w.destinationIdentities, reason))
 		w.lock.Unlock()
 	})
 }
 
+// Err returns the first error sending the stream's header, chunks or trailer, or nil. After an
+// error the writer sends no more chunks, since the receiver can't reassemble a stream with a gap.
+// Check it once Write's onDone has run, or once Close has returned, which includes the trailer's
+// send.
+func (w *baseStreamWriter[T]) Err() error {
+	w.errLock.Lock()
+	defer w.errLock.Unlock()
+	return w.err
+}
+
+func (w *baseStreamWriter[T]) setErr(err error) {
+	if err == nil {
+		return
+	}
+	w.errLock.Lock()
+	defer w.errLock.Unlock()
+	if w.err == nil {
+		w.err = err
+	}
+}
+
 // writes a list of chunks to the stream
-func (w *baseStreamWriter[T]) writeStreamBytes(chunks [][]byte, onDone *func()) {
+func (w *baseStreamWriter[T]) writeStreamBytes(task writeTask) {
+	chunks, onDone := task.chunks, task.onDone
 	w.lock.Lock()
+	close(task.started)
 	chunkIndex := w.chunkIndex
 
-	for i := 0; i < len(chunks) && !w.closed.IsBroken(); i++ {
+	for i := 0; i < len(chunks) && !w.ended && w.Err() == nil; i++ {
 		chunk := chunks[i]
 
 		w.engine.waitForBufferStatusLow(protocol.DataPacket_RELIABLE)
 
-		w.engine.publishStreamChunk(&protocol.DataStream_Chunk{
+		if err := w.engine.publishStreamChunk(&protocol.DataStream_Chunk{
 			StreamId:   w.streamId,
 			Content:    chunk,
 			ChunkIndex: chunkIndex,
-		}, w.destinationIdentities)
+		}, w.destinationIdentities); err != nil {
+			w.setErr(err)
+			break
+		}
 
 		w.bytesWritten += uint64(len(chunk))
 		if w.onProgress != nil && w.totalSize != nil {

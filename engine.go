@@ -1287,7 +1287,10 @@ func (e *RTCEngine) publishDataPacket(pck *livekit.DataPacket, kind livekit.Data
 		return err
 	}
 
-	dc.Send(data)
+	if err := dc.Send(data); err != nil {
+		e.log.Warnw("could not send data packet", err, "kind", kind)
+		return err
+	}
 	return nil
 }
 
@@ -1397,12 +1400,13 @@ func (e *RTCEngine) publishStreamChunk(chunk *livekit.DataStream_Chunk, destinat
 	return publishErr
 }
 
-func (e *RTCEngine) publishStreamTrailer(streamId string, destinationIdentities []string) error {
+func (e *RTCEngine) publishStreamTrailer(streamId string, destinationIdentities []string, reason string) error {
 	packet := &livekit.DataPacket{
 		DestinationIdentities: destinationIdentities,
 		Value: &livekit.DataPacket_StreamTrailer{
 			StreamTrailer: &livekit.DataStream_Trailer{
 				StreamId: streamId,
+				Reason:   reason,
 			},
 		},
 	}
