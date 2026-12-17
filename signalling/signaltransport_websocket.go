@@ -232,8 +232,17 @@ func (s *signalTransportWebSocket) connect(
 	s.Close() // close previous conn, if any
 	s.conn.Store(conn)
 
-	// server should send join as soon as connected
+	// The first read shares the dial's context. Gorilla forbids calling
+	// SetReadDeadline during ReadMessage, but net.Conn allows concurrent calls.
+	netConn := conn.NetConn()
+	stop := context.AfterFunc(ctx, func() { _ = netConn.SetReadDeadline(time.Now()) })
 	res, err := s.readResponse()
+	if !stop() {
+		// Even if a response arrived, the callback may still set the deadline.
+		// Only hand the connection to the read worker if we stopped the callback.
+		_ = conn.Close()
+		return nil, fmt.Errorf("waiting for the server's first signal response: %w", context.Cause(ctx))
+	}
 	if err != nil {
 		return nil, err
 	}
