@@ -192,9 +192,14 @@ func WithDisableTURN() ConnectOption {
 // WithICEServers adds ICE servers to the ones provided by the SFU, e.g. TURN
 // servers with credentials issued outside of LiveKit. They apply on join and
 // on every reconnect. WithDisableTURN removes their TURN/TURNS URLs as well.
+// The option snapshots the servers and their URLs when it is created.
 func WithICEServers(servers []*livekit.ICEServer) ConnectOption {
+	snapshot := make([]*livekit.ICEServer, len(servers))
+	for i, server := range servers {
+		snapshot[i] = proto.CloneOf(server)
+	}
 	return func(p *connParams) {
-		p.ICEServers = servers
+		p.ICEServers = snapshot
 	}
 }
 
@@ -530,6 +535,12 @@ func (r *Room) JoinWithContextAndToken(ctx context.Context, url, token string, o
 
 	for _, opt := range opts {
 		opt(params)
+	}
+
+	for i, server := range params.ICEServers {
+		if server == nil {
+			return fmt.Errorf("%w: ICE server %d is nil", ErrInvalidParameter, i)
+		}
 	}
 
 	r.engine.setIncomingRequestParams(ctx, url, token, params.ConnectParams, params.DisableRegionDiscovery, params.preferredRegion)
