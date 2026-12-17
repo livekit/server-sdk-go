@@ -5,10 +5,9 @@ import (
 	"crypto/cipher"
 	"sync"
 
-	"github.com/livekit/media-sdk"
 	lksdk "github.com/livekit/server-sdk-go/v2"
 
-	pmedia "github.com/pion/webrtc/v4/pkg/media"
+	pmedia "github.com/pion/webrtc/v5/pkg/media"
 )
 
 type Encryptor interface {
@@ -68,12 +67,12 @@ func (e *CustomEncryptor) EncryptSample(payload []byte) ([]byte, error) {
 }
 
 type encryptionHandler struct {
-	writer     media.MediaSampleWriter
+	writer     sampleWriter
 	encryptor  Encryptor
 	sampleRate int
 }
 
-func newEncryptionHandler(writer media.MediaSampleWriter, encryptor Encryptor, sampleRate int) *encryptionHandler {
+func newEncryptionHandler(writer sampleWriter, encryptor Encryptor, sampleRate int) *encryptionHandler {
 	return &encryptionHandler{writer: writer, encryptor: encryptor, sampleRate: sampleRate}
 }
 

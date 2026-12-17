@@ -15,8 +15,8 @@ import (
 func makeH265Frame(naluTypes ...uint8) []byte {
 	var frame []byte
 	for _, t := range naluTypes {
-		frame = append(frame, 0x00, 0x00, 0x00, 0x01)  // 4-byte start code
-		frame = append(frame, (t<<1)&0x7E, 0x01)       // NALU header (2 bytes): type in bits [6:1], TID=1
+		frame = append(frame, 0x00, 0x00, 0x00, 0x01) // 4-byte start code
+		frame = append(frame, (t<<1)&0x7E, 0x01)      // NALU header (2 bytes): type in bits [6:1], TID=1
 		frame = append(frame, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x11, 0x22)
 	}
 	return frame

@@ -21,8 +21,8 @@ import (
 
 	"github.com/pion/rtp"
 	"github.com/pion/rtp/codecs"
-	"github.com/pion/webrtc/v4"
-	"github.com/pion/webrtc/v4/pkg/media"
+	"github.com/pion/webrtc/v5"
+	"github.com/pion/webrtc/v5/pkg/media"
 
 	"github.com/livekit/server-sdk-go/v2/e2ee/types"
 	"github.com/livekit/server-sdk-go/v2/pkg/samplebuilder"
