@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -461,7 +462,7 @@ func (e *RTCEngine) configure(
 	e.pclock.Lock()
 	defer e.pclock.Unlock()
 
-	e.iceProxyDialer.setICEServers(iceServers)
+	e.iceProxyDialer.setICEServers(configuration.ICEServers)
 
 	if subscriberPrimary != nil {
 		e.subscriberPrimary = *subscriberPrimary
@@ -1215,6 +1216,7 @@ func (e *RTCEngine) iceProxyDialerLocked(base proxy.Dialer) proxy.Dialer {
 
 func (e *RTCEngine) makeRTCConfiguration(iceServers []*livekit.ICEServer, clientConfig *livekit.ClientConfiguration) webrtc.Configuration {
 	connParams := e.connectionManager.getConnectParams()
+	iceServers = slices.Concat(iceServers, connParams.ICEServers)
 	if connParams.DisableTURN {
 		iceServers = filterTURNServers(iceServers)
 	}
@@ -1682,7 +1684,7 @@ func (e *RTCEngine) OnReconnectResponse(res *livekit.ReconnectResponse) error {
 	e.pclock.Lock()
 	defer e.pclock.Unlock()
 
-	e.iceProxyDialer.setICEServers(res.IceServers)
+	e.iceProxyDialer.setICEServers(configuration.ICEServers)
 
 	if e.publisher != nil {
 		if err := e.publisher.SetConfiguration(configuration); err != nil {

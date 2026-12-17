@@ -40,16 +40,34 @@ func (d *countingDialer) Dial(network, addr string) (net.Conn, error) {
 	return net.Dial(network, addr)
 }
 
+func TestICEProxyDialerIgnoresDTLSOnPlainTCPAddress(t *testing.T) {
+	var d turnsProxyDialer
+	d.setICEServers([]webrtc.ICEServer{
+		{URLs: []string{"turn:relay.example.com:3478?transport=tcp"}},
+		{URLs: []string{"turns:relay.example.com:3478?transport=udp", "turns:relay.example.com:443"}},
+	})
+	require.Equal(t, map[string]string{"relay.example.com:443": "relay.example.com"}, d.serverNames)
+}
+
 func TestICEProxyDialerRelaysThroughTURN(t *testing.T) {
 	// httptest's certificate is valid for 127.0.0.1.
 	certSrv := httptest.NewTLSServer(nil)
 	certSrv.Close()
 
-	for _, scheme := range []string{"turns", "turn"} {
-		t.Run(scheme, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, scheme string
+		additional   bool
+		reconnect    bool
+	}{
+		{name: "turns", scheme: "turns"},
+		{name: "turn", scheme: "turn"},
+		{name: "additional turns on join", scheme: "turns", additional: true},
+		{name: "additional turns on resume", scheme: "turns", additional: true, reconnect: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ln, err := net.Listen("tcp", "127.0.0.1:0")
 			require.NoError(t, err)
-			if scheme == "turns" {
+			if tc.scheme == "turns" {
 				ln = tls.NewListener(ln, &tls.Config{Certificates: certSrv.TLS.Certificates})
 			}
 			srv, err := turn.NewServer(turn.ServerConfig{
@@ -69,15 +87,23 @@ func TestICEProxyDialerRelaysThroughTURN(t *testing.T) {
 			e := NewRTCEngine(false, nil, func() string { return "" }, nil)
 			t.Cleanup(e.Close)
 			e.iceProxyDialer.rootCAs = certSrv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
-			e.setIncomingRequestParams(context.Background(), "", "", &signalling.ConnectParams{
-				ICEProxyDialer:     dialer,
-				ICETransportPolicy: webrtc.ICETransportPolicyRelay,
-			}, true, nil)
-			require.NoError(t, e.configure([]*livekit.ICEServer{{
-				Urls:       []string{fmt.Sprintf("%s:%s?transport=tcp", scheme, ln.Addr())},
+			servers := []*livekit.ICEServer{{
+				Urls:       []string{fmt.Sprintf("%s:%s?transport=tcp", tc.scheme, ln.Addr())},
 				Username:   "user",
 				Credential: "pass",
-			}}, nil, nil))
+			}}
+			params := &signalling.ConnectParams{
+				ICEProxyDialer:     dialer,
+				ICETransportPolicy: webrtc.ICETransportPolicyRelay,
+			}
+			if tc.additional {
+				params.ICEServers, servers = servers, nil
+			}
+			e.setIncomingRequestParams(context.Background(), "", "", params, true, nil)
+			require.NoError(t, e.configure(servers, nil, nil))
+			if tc.reconnect {
+				require.NoError(t, e.OnReconnectResponse(&livekit.ReconnectResponse{}))
+			}
 
 			pc := e.publisher.pc
 			offer, err := pc.CreateOffer(nil)

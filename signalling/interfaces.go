@@ -102,6 +102,11 @@ type ConnectParams struct {
 	// Use this when the client is co-located with the SFU and does not need relay candidates.
 	DisableTURN bool
 
+	// ICEServers are added to the ICE servers provided by the SFU, e.g. TURN
+	// servers the SFU does not know about. DisableTURN still filters them.
+	// Excluded from JSON so logging ConnectParams never prints credentials.
+	ICEServers []*livekit.ICEServer `json:"-"`
+
 	// IPv6Only restricts ICE to IPv6. Only IPv6 local candidates are gathered
 	// (and sent to the server), and any IPv4 remote candidates from the server
 	// are rejected before being added to the ICE agent.
