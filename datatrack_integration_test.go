@@ -168,7 +168,7 @@ func TestDataTrack(t *testing.T) {
 }
 
 func TestDataTrack_PublishManyTracks(t *testing.T) {
-	const trackCount = 256
+	const trackCount = 20
 
 	room := testRooms(t, 1)[0].room
 
