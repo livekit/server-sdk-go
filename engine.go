@@ -980,7 +980,7 @@ func (e *RTCEngine) readDataPacket(msg webrtc.DataChannelMessage) (*livekit.Data
 // RefreshICEServers replaces the ICE servers given with WithICEServers and
 // resumes the connection, so its ICE restart gathers candidates with them.
 func (e *RTCEngine) RefreshICEServers(servers []*livekit.ICEServer) error {
-	if e.closed.Load() {
+	if e.closed.Load() || e.connectionManager.currentState() == connectionManagerStateInitial {
 		return ErrNoPeerConnection
 	}
 

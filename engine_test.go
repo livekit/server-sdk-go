@@ -134,6 +134,28 @@ func TestJoinRejectsNilICEServer(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidParameter)
 }
 
+func TestFailedRoomJoinStopsDataTrackSender(t *testing.T) {
+	room := NewRoom(nil)
+	t.Cleanup(room.engine.Close)
+	done := room.engine.dataTrackSender.done
+	err := room.JoinWithToken("", "", WithICEServers([]*livekit.ICEServer{nil}))
+	require.ErrorIs(t, err, ErrInvalidParameter)
+	select {
+	case <-done:
+		t.Fatal("direct Join closed a caller-owned room")
+	default:
+	}
+
+	joined, err := finishRoomJoin(room, err)
+	require.Nil(t, joined)
+	require.ErrorIs(t, err, ErrInvalidParameter)
+	select {
+	case <-done:
+	default:
+		t.Fatal("connection helper left the data track sender running")
+	}
+}
+
 func TestMakeRTCConfigurationICEServers(t *testing.T) {
 	sfu := []*livekit.ICEServer{{Urls: []string{"stun:stun.l.google.com:19302"}}}
 	extra := []*livekit.ICEServer{{
@@ -188,9 +210,12 @@ func TestSetICEServersReplacesThem(t *testing.T) {
 func TestRefreshICEServersRejectsDisconnectedRoom(t *testing.T) {
 	room := NewRoom(nil)
 	servers := []*livekit.ICEServer{{Urls: []string{"stun:relay.example.com"}}}
+	invalid := []*livekit.ICEServer{nil}
 	require.ErrorIs(t, room.RefreshICEServers(servers), ErrNoPeerConnection)
+	require.ErrorIs(t, room.RefreshICEServers(invalid), ErrNoPeerConnection)
 	room.Disconnect()
 	require.ErrorIs(t, room.RefreshICEServers(servers), ErrNoPeerConnection)
+	require.ErrorIs(t, room.RefreshICEServers(invalid), ErrNoPeerConnection)
 	require.Empty(t, room.engine.getConnectParams().ICEServers)
 	require.False(t, room.engine.iceRefreshPending())
 	require.False(t, room.engine.isRecovering())

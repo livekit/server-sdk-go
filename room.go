@@ -429,18 +429,20 @@ func NewRoom(callback *RoomCallback) *Room {
 // ConnectToRoom creates and joins the room
 func ConnectToRoom(url string, info ConnectInfo, callback *RoomCallback, opts ...ConnectOption) (*Room, error) {
 	room := NewRoom(callback)
-	err := room.Join(url, info, opts...)
-	if err != nil {
-		return nil, err
-	}
-	return room, nil
+	return finishRoomJoin(room, room.Join(url, info, opts...))
 }
 
 // ConnectToRoomWithToken creates and joins the room
 func ConnectToRoomWithToken(url, token string, callback *RoomCallback, opts ...ConnectOption) (*Room, error) {
 	room := NewRoom(callback)
-	err := room.JoinWithToken(url, token, opts...)
+	return finishRoomJoin(room, room.JoinWithToken(url, token, opts...))
+}
+
+// Only the connection helpers own the room on failure. Callers of Join
+// on an existing room can retry after correcting invalid options.
+func finishRoomJoin(room *Room, err error) (*Room, error) {
 	if err != nil {
+		room.cleanup()
 		return nil, err
 	}
 	return room, nil
