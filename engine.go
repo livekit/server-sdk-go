@@ -101,6 +101,8 @@ const (
 	lossyDataChannelName     = "_lossy"
 	dataTrackDataChannelName = "_data_track"
 
+	reliableBufferedAmountLowThreshold = 2 * 1024
+
 	maxReconnectCount        = 10
 	initialReconnectInterval = 300 * time.Millisecond
 	maxReconnectInterval     = 60 * time.Second
@@ -575,6 +577,9 @@ func (e *RTCEngine) createPublisherPCLocked(configuration webrtc.Configuration) 
 		return err
 	}
 	e.reliableDC.OnMessage(e.handleDataPacket)
+	// Let stream writers send while small packets are still in flight instead of
+	// waiting for the reliable channel to drain completely between writes.
+	e.reliableDC.SetBufferedAmountLowThreshold(reliableBufferedAmountLowThreshold)
 
 	e.dataTrackDC, err = e.publisher.pc.CreateDataChannel(dataTrackDataChannelName, &webrtc.DataChannelInit{
 		Ordered:        &falseVal,
