@@ -183,6 +183,8 @@ func (w *baseStreamWriter[T]) Close() {
 		w.lock.Lock()
 		w.engine.publishStreamTrailer(w.streamId, w.destinationIdentities)
 		w.lock.Unlock()
+		// StreamText and StreamBytes register the writer to be closed with the engine.
+		w.engine.removeCloser(w)
 	})
 }
 
