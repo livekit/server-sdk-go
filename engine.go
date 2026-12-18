@@ -380,14 +380,20 @@ func (e *RTCEngine) OnClose(onClose func()) {
 	e.onCloseLock.Unlock()
 }
 
-// addCloser registers fn under key to run when the engine closes.
-func (e *RTCEngine) addCloser(key any, fn func()) {
+// addCloser registers fn under key to run when the engine closes. If the engine has already
+// closed it registers nothing and returns false, and the caller closes the object itself: Close
+// may already have run the closers.
+func (e *RTCEngine) addCloser(key any, fn func()) bool {
 	e.onCloseLock.Lock()
 	defer e.onCloseLock.Unlock()
+	if e.closed.Load() {
+		return false
+	}
 	if e.closers == nil {
 		e.closers = make(map[any]func())
 	}
 	e.closers[key] = fn
+	return true
 }
 
 // removeCloser unregisters the closer added under key, if there is one.

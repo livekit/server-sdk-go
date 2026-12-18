@@ -73,3 +73,28 @@ func TestAStreamWriterOpenedAsTheEngineClosesIsClosed(t *testing.T) {
 	require.Eventually(t, w.closed.IsBroken, 10*time.Second, 20*time.Millisecond)
 	require.Zero(t, e.closerCount())
 }
+
+// A writer opened after the engine has run its closers is closed rather than registered where
+// nothing will close it.
+func TestAStreamWriterOpenedAfterTheEngineClosedIsClosed(t *testing.T) {
+	sender, err := createAgent(t.Name(), NewRoomCallback(), "sender")
+	require.NoError(t, err)
+	defer sender.Disconnect()
+	e := sender.engine
+	shortenSendWait(e)
+
+	first := sender.LocalParticipant.StreamText(StreamTextOptions{Topic: "t"})
+	require.Equal(t, 1, e.closerCount())
+	e.Close()
+	require.Eventually(t, func() bool {
+		e.onCloseLock.Lock()
+		defer e.onCloseLock.Unlock()
+		return e.closers == nil
+	}, 10*time.Second, 10*time.Millisecond, "the engine never ran its closers")
+	require.Eventually(t, first.closed.IsBroken, 10*time.Second, 20*time.Millisecond)
+
+	late := sender.LocalParticipant.StreamText(StreamTextOptions{Topic: "t"})
+	require.Eventually(t, late.closed.IsBroken, 10*time.Second, 20*time.Millisecond,
+		"a writer opened after the engine closed was left open")
+	require.Zero(t, e.closerCount())
+}

@@ -1033,7 +1033,9 @@ func (p *LocalParticipant) StreamText(options StreamTextOptions) *TextStreamWrit
 	}
 
 	writer := newTextStreamWriter(info, header, p.engine, options.DestinationIdentities, options.OnProgress)
-	p.engine.addCloser(writer.baseStreamWriter, writer.Close)
+	if !p.engine.addCloser(writer.baseStreamWriter, writer.Close) {
+		writer.Close()
+	}
 
 	return writer
 }
@@ -1153,7 +1155,9 @@ func (p *LocalParticipant) StreamBytes(options StreamBytesOptions) *ByteStreamWr
 	}
 
 	writer := newByteStreamWriter(info, header, p.engine, options.DestinationIdentities, options.OnProgress)
-	p.engine.addCloser(writer.baseStreamWriter, writer.Close)
+	if !p.engine.addCloser(writer.baseStreamWriter, writer.Close) {
+		writer.Close()
+	}
 
 	return writer
 }
