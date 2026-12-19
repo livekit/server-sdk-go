@@ -38,3 +38,9 @@ import (
 func WithSignalObserver(fn func(*livekit.SignalResponse)) lksdk.ConnectOption {
 	return hooks.WithSignalObserver.(func(func(*livekit.SignalResponse)) lksdk.ConnectOption)(fn)
 }
+
+// Invokes the provided callback with every data packet received, before it is
+// processed. Returning true consumes the packet.
+func WithDataPacketInterceptor(fn func(kind livekit.DataPacket_Kind, raw []byte) bool) lksdk.ConnectOption {
+	return hooks.WithDataPacketInterceptor.(func(func(livekit.DataPacket_Kind, []byte) bool) lksdk.ConnectOption)(fn)
+}

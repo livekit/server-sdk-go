@@ -18,4 +18,6 @@ package hooks
 var (
 	// func(func(*livekit.SignalResponse)) lksdk.ConnectOption
 	WithSignalObserver any
+	// func(func(livekit.DataPacket_Kind, []byte) bool) lksdk.ConnectOption
+	WithDataPacketInterceptor any
 )
