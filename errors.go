@@ -39,13 +39,11 @@ func (e *ValidationError) Error() string {
 	return e.Message
 }
 
-// isRequestRefused reports whether the server refused the request itself,
-// for example a name over a size limit. Every region gives the same answer, so
-// the client must not try the next region.
+// permanent reports whether every region gives the same answer for this
+// request, for example a name over a size limit. Another attempt cannot succeed.
 // A 401 can come from a host that does not know the API key, for example a stale
-// preferred URL, so the next region can still accept the token. A 404 or a 429
-// can depend on the region or the time. They are not included.
-func (e *ValidationError) isRequestRefused() bool {
+// preferred URL, and a 404, a 429 or a 5xx can depend on the region or the time.
+func (e *ValidationError) permanent() bool {
 	switch e.StatusCode {
 	case http.StatusBadRequest, http.StatusForbidden:
 		return true

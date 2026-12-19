@@ -341,8 +341,8 @@ func (e *RTCEngine) join(
 			}
 			e.cleanupConnection()
 			cleanupPublish()
-			if vErr := (*ValidationError)(nil); errors.As(verr, &vErr) && vErr.isRequestRefused() {
-				// Other regions refuse the same request.
+			if vErr := (*ValidationError)(nil); errors.As(verr, &vErr) && vErr.permanent() {
+				// Every region gives the same answer.
 				return verr
 			}
 			continue

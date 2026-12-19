@@ -354,7 +354,7 @@ func TestJoinTriesNextRegionWhenUnavailable(t *testing.T) {
 	require.EqualValues(t, 1, third.validateAttempts.Load(), "a 401 must not stop the join")
 }
 
-func TestValidationErrorIsRequestRefused(t *testing.T) {
+func TestValidationErrorPermanent(t *testing.T) {
 	for status, want := range map[int]bool{
 		http.StatusBadRequest:          true,
 		http.StatusForbidden:           true,
@@ -364,7 +364,7 @@ func TestValidationErrorIsRequestRefused(t *testing.T) {
 		http.StatusServiceUnavailable:  false,
 		http.StatusInternalServerError: false,
 	} {
-		require.Equal(t, want, (&ValidationError{StatusCode: status}).isRequestRefused(), "status %d", status)
+		require.Equal(t, want, (&ValidationError{StatusCode: status}).permanent(), "status %d", status)
 	}
 }
 
