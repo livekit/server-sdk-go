@@ -286,6 +286,87 @@ func TestRegionFallbackSignalFailure(t *testing.T) {
 	require.EqualValues(t, 0, disconnects.Load(), "should not disconnect after a successful fallback connect")
 }
 
+// statusRegion is a fake LiveKit endpoint that answers every signal and
+// validate request with one HTTP status and an error message.
+type statusRegion struct {
+	wsURL            string
+	wsAttempts       atomic.Int32
+	validateAttempts atomic.Int32
+}
+
+func newStatusRegion(t *testing.T, status int, msg string) *statusRegion {
+	t.Helper()
+	sr := &statusRegion{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rtc":
+			sr.wsAttempts.Inc()
+		case "/rtc/validate":
+			sr.validateAttempts.Inc()
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(msg))
+	}))
+	t.Cleanup(server.Close)
+	sr.wsURL = "ws" + strings.TrimPrefix(server.URL, "http")
+	return sr
+}
+
+func joinRegions(t *testing.T, regions ...*statusRegion) error {
+	t.Helper()
+	var urls []string
+	for _, r := range regions {
+		urls = append(urls, r.wsURL)
+	}
+	initialURL := withMockRegions(t, urls)
+	e := NewRTCEngine(false, &recoveryRecorder{}, func() string { return "" }, nil)
+	e.connectionManager = newTestConnectionManager(initialURL, false)
+	t.Cleanup(func() { e.closed.Store(true) })
+	return e.join(nil, nil)
+}
+
+func TestJoinStopsWhenServerRefusesRequest(t *testing.T) {
+	first := newStatusRegion(t, http.StatusBadRequest, "name length exceeds limits: max length 256")
+	second := newStatusRegion(t, http.StatusBadRequest, "name length exceeds limits: max length 256")
+
+	err := joinRegions(t, first, second)
+
+	var verr *ValidationError
+	require.ErrorAs(t, err, &verr)
+	require.Equal(t, http.StatusBadRequest, verr.StatusCode)
+	require.Equal(t, "name length exceeds limits: max length 256", verr.Error())
+	require.EqualValues(t, 1, first.validateAttempts.Load())
+	require.EqualValues(t, 0, second.wsAttempts.Load(), "the next region must not be tried")
+}
+
+func TestJoinTriesNextRegionWhenUnavailable(t *testing.T) {
+	first := newStatusRegion(t, http.StatusServiceUnavailable, "overloaded")
+	second := newStatusRegion(t, http.StatusUnauthorized, "invalid token")
+
+	err := joinRegions(t, first, second)
+
+	var verr *ValidationError
+	require.ErrorAs(t, err, &verr)
+	require.Equal(t, http.StatusUnauthorized, verr.StatusCode)
+	require.Equal(t, "unauthorized: invalid token", verr.Error())
+	require.EqualValues(t, 1, first.validateAttempts.Load())
+	require.EqualValues(t, 1, second.validateAttempts.Load(), "a 503 must not stop the join")
+}
+
+func TestValidationErrorIsRequestRefused(t *testing.T) {
+	for status, want := range map[int]bool{
+		http.StatusBadRequest:          true,
+		http.StatusUnauthorized:        true,
+		http.StatusForbidden:           true,
+		http.StatusNotFound:            false,
+		http.StatusTooManyRequests:     false,
+		http.StatusServiceUnavailable:  false,
+		http.StatusInternalServerError: false,
+	} {
+		require.Equal(t, want, (&ValidationError{StatusCode: status}).isRequestRefused(), "status %d", status)
+	}
+}
+
 type recoveryRecorder struct {
 	engineHandler
 	mu     sync.Mutex
