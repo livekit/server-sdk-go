@@ -168,7 +168,8 @@ func TestDataTrack(t *testing.T) {
 }
 
 func TestDataTrack_PublishManyTracks(t *testing.T) {
-	const trackCount = 256
+	// The default of the server's limit.max_data_tracks_per_participant.
+	const trackCount = 20
 
 	room := testRooms(t, 1)[0].room
 
@@ -189,6 +190,10 @@ func TestDataTrack_PublishManyTracks(t *testing.T) {
 	}
 	elapsed := time.Since(start)
 	t.Logf("publishing %d tracks took %v (average %v per track)", trackCount, elapsed, elapsed/trackCount)
+
+	// The server refuses one track over its limit.
+	_, err := room.LocalParticipant.PublishDataTrack(ctx, "track_over_limit")
+	require.ErrorIs(t, err, datatrack.ErrLimitReached)
 
 	for _, track := range tracks {
 		// Publish a single large frame per track.
