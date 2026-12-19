@@ -342,22 +342,23 @@ func TestJoinStopsWhenServerRefusesRequest(t *testing.T) {
 func TestJoinTriesNextRegionWhenUnavailable(t *testing.T) {
 	first := newStatusRegion(t, http.StatusServiceUnavailable, "overloaded")
 	second := newStatusRegion(t, http.StatusUnauthorized, "invalid token")
+	third := newStatusRegion(t, http.StatusBadRequest, "name length exceeds limits: max length 256")
 
-	err := joinRegions(t, first, second)
+	err := joinRegions(t, first, second, third)
 
 	var verr *ValidationError
 	require.ErrorAs(t, err, &verr)
-	require.Equal(t, http.StatusUnauthorized, verr.StatusCode)
-	require.Equal(t, "unauthorized: invalid token", verr.Error())
+	require.Equal(t, http.StatusBadRequest, verr.StatusCode)
 	require.EqualValues(t, 1, first.validateAttempts.Load())
 	require.EqualValues(t, 1, second.validateAttempts.Load(), "a 503 must not stop the join")
+	require.EqualValues(t, 1, third.validateAttempts.Load(), "a 401 must not stop the join")
 }
 
 func TestValidationErrorIsRequestRefused(t *testing.T) {
 	for status, want := range map[int]bool{
 		http.StatusBadRequest:          true,
-		http.StatusUnauthorized:        true,
 		http.StatusForbidden:           true,
+		http.StatusUnauthorized:        false,
 		http.StatusNotFound:            false,
 		http.StatusTooManyRequests:     false,
 		http.StatusServiceUnavailable:  false,

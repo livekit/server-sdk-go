@@ -40,12 +40,14 @@ func (e *ValidationError) Error() string {
 }
 
 // isRequestRefused reports whether the server refused the request itself,
-// for example a name over a size limit or a bad token. Every region gives the
-// same answer, so the client must not try the next region.
-// A 404 or a 429 can depend on the region or the time, so they are not included.
+// for example a name over a size limit. Every region gives the same answer, so
+// the client must not try the next region.
+// A 401 can come from a host that does not know the API key, for example a stale
+// preferred URL, so the next region can still accept the token. A 404 or a 429
+// can depend on the region or the time. They are not included.
 func (e *ValidationError) isRequestRefused() bool {
 	switch e.StatusCode {
-	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden:
+	case http.StatusBadRequest, http.StatusForbidden:
 		return true
 	}
 	return false
