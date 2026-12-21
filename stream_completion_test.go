@@ -74,7 +74,7 @@ func TestStreamCompletionFrames(t *testing.T) {
 			switch frame {
 			case "header", "middle chunk":
 				require.ErrorContains(t, writeErr, "larger than maximum message size")
-				// The trailer fails differently. The first send error must win.
+				// If a trailer is attempted, it fails differently. The first error must win.
 				dest[0] = "\xff" // invalid UTF-8 fails during marshaling
 			case "trailer":
 				require.NoError(t, writeErr)
@@ -193,6 +193,29 @@ func TestStreamCompletionShutdown(t *testing.T) {
 	// A stream created after the engine took its callbacks must finish too.
 	p.SendText("late", StreamTextOptions{OnComplete: func(err error) { completed <- err }})
 	require.ErrorIs(t, awaitStreamResult(t, completed), ErrAborted)
+}
+
+func TestStreamCompletionAfterTransportsClose(t *testing.T) {
+	p := completionSender(t)
+	publisher, ok := p.engine.Publisher()
+	require.True(t, ok)
+	setStreamTestConnectTimeout(p.engine, 500*time.Millisecond)
+	p.engine.Close()
+	require.Eventually(t, func() bool {
+		return publisher.pc.ConnectionState() == webrtc.PeerConnectionStateClosed
+	}, 5*time.Second, 10*time.Millisecond)
+
+	textDone, bytesDone := make(chan error, 1), make(chan error, 1)
+	started := time.Now()
+	text := p.StreamText(StreamTextOptions{OnComplete: func(err error) { textDone <- err }})
+	binary := p.StreamBytes(StreamBytesOptions{OnComplete: func(err error) { bytesDone <- err }})
+	require.Less(t, time.Since(started), 500*time.Millisecond)
+	require.Nil(t, text.writeQueue)
+	require.Nil(t, binary.writeQueue)
+	require.ErrorIs(t, text.Err(), ErrAborted)
+	require.ErrorIs(t, binary.Err(), ErrAborted)
+	require.ErrorIs(t, awaitStreamResult(t, textDone), ErrAborted)
+	require.ErrorIs(t, awaitStreamResult(t, bytesDone), ErrAborted)
 }
 
 func TestStreamCompletionDoesNotBlockShutdown(t *testing.T) {

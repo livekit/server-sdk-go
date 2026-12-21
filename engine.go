@@ -1270,7 +1270,10 @@ func (e *RTCEngine) publishDataPacket(pck *livekit.DataPacket, kind livekit.Data
 		return err
 	}
 
-	dc := e.GetDataChannel(kind)
+	return e.sendDataPacket(pck, kind, e.GetDataChannel(kind))
+}
+
+func (e *RTCEngine) sendDataPacket(pck *livekit.DataPacket, kind livekit.DataPacket_Kind, dc *webrtc.DataChannel) error {
 	if dc == nil {
 		e.log.Errorw("could not get data channel", nil, "kind", kind)
 		return errors.New("datachannel not found")
@@ -1278,11 +1281,12 @@ func (e *RTCEngine) publishDataPacket(pck *livekit.DataPacket, kind livekit.Data
 
 	// Encrypt if data channel E2EE is enabled.
 	if e.dataCryptor != nil {
-		pck, err = e.dataCryptor.Encrypt(pck)
+		encrypted, err := e.dataCryptor.Encrypt(pck)
 		if err != nil {
 			e.log.Warnw("data encryption failed, dropping packet", err)
 			return fmt.Errorf("data encryption: %w", err)
 		}
+		pck = encrypted
 	}
 
 	if kind == livekit.DataPacket_RELIABLE {
@@ -1423,7 +1427,18 @@ func (e *RTCEngine) publishStreamTrailer(streamId string, destinationIdentities 
 		},
 	}
 
-	publishErr := e.publishDataPacketReliable(packet)
+	var publishErr error
+	if e.closed.Load() {
+		// Close handlers can finish a stream while the data channel is still open.
+		// Waiting for publisher negotiation during shutdown cannot reopen it.
+		dc := e.GetDataChannel(livekit.DataPacket_RELIABLE)
+		if dc == nil || dc.ReadyState() != webrtc.DataChannelStateOpen {
+			return ErrAborted
+		}
+		publishErr = e.sendDataPacket(packet, livekit.DataPacket_RELIABLE, dc)
+	} else {
+		publishErr = e.publishDataPacketReliable(packet)
+	}
 	if publishErr != nil {
 		e.log.Errorw("could not publish stream trailer", publishErr)
 	}

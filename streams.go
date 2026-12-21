@@ -117,6 +117,7 @@ type baseStreamWriter[T any] struct {
 	totalSize             *uint64
 	onProgress            func(progress float64)
 	onComplete            func(err error)
+	headerSent            bool
 
 	chunkIndex   uint64
 	bytesWritten uint64
@@ -144,11 +145,18 @@ func newBaseStreamWriter[T any](engine *RTCEngine, header *protocol.DataStream_H
 		totalSize:             totalSize,
 		onProgress:            onProgress,
 		onComplete:            onComplete,
-		writeQueue:            make(chan writeTask),
 	}
 
-	base.setErr(engine.publishStreamHeader(header, destinationIdentities))
+	if engine.closed.Load() {
+		base.Close()
+		return base
+	}
 
+	err := engine.publishStreamHeader(header, destinationIdentities)
+	base.headerSent = err == nil
+	base.setErr(err)
+
+	base.writeQueue = make(chan writeTask)
 	go base.processWriteQueue()
 	return base
 }
@@ -219,8 +227,8 @@ func (w *baseStreamWriter[T]) startTask() {
 	w.pendingLock.Unlock()
 }
 
-// Close waits for the current write and sends the trailer. If a write failed or
-// Close overtook a pending write, the trailer marks the stream as interrupted.
+// Close waits for the current write and sends the trailer if the header was sent.
+// If a write failed or Close overtook a pending write, the trailer marks the stream as interrupted.
 // Err includes the trailer's send result when Close returns. OnComplete runs asynchronously.
 func (w *baseStreamWriter[T]) Close() {
 	var complete func(error)
@@ -242,11 +250,13 @@ func (w *baseStreamWriter[T]) Close() {
 		}
 		w.pendingLock.Unlock()
 		w.ended = true
-		var reason string
-		if w.Err() != nil {
-			reason = streamTrailerInterrupted
+		if w.headerSent {
+			var reason string
+			if w.Err() != nil {
+				reason = streamTrailerInterrupted
+			}
+			w.setErr(w.engine.publishStreamTrailer(w.streamId, w.destinationIdentities, reason))
 		}
-		w.setErr(w.engine.publishStreamTrailer(w.streamId, w.destinationIdentities, reason))
 		w.lock.Unlock()
 		complete, w.onComplete = w.onComplete, nil
 	})
