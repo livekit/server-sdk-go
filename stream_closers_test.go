@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/webrtc/v5"
 	"github.com/stretchr/testify/require"
 )
 
@@ -85,6 +86,8 @@ func TestAStreamWriterOpenedAfterTheEngineClosedIsClosed(t *testing.T) {
 
 	first := sender.LocalParticipant.StreamText(StreamTextOptions{Topic: "t"})
 	require.Equal(t, 1, e.closerCount())
+	publisher, ok := e.Publisher()
+	require.True(t, ok)
 	e.Close()
 	require.Eventually(t, func() bool {
 		e.onCloseLock.Lock()
@@ -92,9 +95,17 @@ func TestAStreamWriterOpenedAfterTheEngineClosedIsClosed(t *testing.T) {
 		return e.closers == nil
 	}, 10*time.Second, 10*time.Millisecond, "the engine never ran its closers")
 	require.Eventually(t, first.closed.IsBroken, 10*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool {
+		return publisher.pc.ConnectionState() == webrtc.PeerConnectionStateClosed
+	}, 5*time.Second, 10*time.Millisecond)
 
-	late := sender.LocalParticipant.StreamText(StreamTextOptions{Topic: "t"})
-	require.Eventually(t, late.closed.IsBroken, 10*time.Second, 20*time.Millisecond,
-		"a writer opened after the engine closed was left open")
+	started := time.Now()
+	text := sender.LocalParticipant.StreamText(StreamTextOptions{Topic: "t"})
+	binary := sender.LocalParticipant.StreamBytes(StreamBytesOptions{Topic: "b"})
+	require.Less(t, time.Since(started), 500*time.Millisecond)
+	require.True(t, text.closed.IsBroken())
+	require.True(t, binary.closed.IsBroken())
+	require.Nil(t, text.writeQueue)
+	require.Nil(t, binary.writeQueue)
 	require.Zero(t, e.closerCount())
 }

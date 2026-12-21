@@ -103,6 +103,7 @@ type baseStreamWriter[T any] struct {
 	destinationIdentities []string
 	totalSize             *uint64
 	onProgress            func(progress float64)
+	headerSent            bool
 
 	chunkIndex   uint64
 	bytesWritten uint64
@@ -119,11 +120,16 @@ func newBaseStreamWriter[T any](engine *RTCEngine, header *protocol.DataStream_H
 		destinationIdentities: destinationIdentities,
 		totalSize:             totalSize,
 		onProgress:            onProgress,
-		writeQueue:            make(chan writeTask),
 	}
 
-	engine.publishStreamHeader(header, destinationIdentities)
+	if engine.closed.Load() {
+		base.closed.Break()
+		return base
+	}
 
+	base.headerSent = engine.publishStreamHeader(header, destinationIdentities) == nil
+
+	base.writeQueue = make(chan writeTask)
 	go base.processWriteQueue()
 	return base
 }
@@ -177,11 +183,13 @@ func (w *baseStreamWriter[T]) Write(data T, onDone *func()) {
 	}
 }
 
-// Close the stream, this will send a stream trailer to notify the receiver that the stream is closed
+// Close the stream and notify the receiver if its header was sent.
 func (w *baseStreamWriter[T]) Close() {
 	w.closed.Once(func() {
 		w.lock.Lock()
-		w.engine.publishStreamTrailer(w.streamId, w.destinationIdentities)
+		if w.headerSent {
+			w.engine.publishStreamTrailer(w.streamId, w.destinationIdentities)
+		}
 		w.lock.Unlock()
 		// StreamText and StreamBytes register the writer to be closed with the engine.
 		w.engine.removeCloser(w)
