@@ -50,6 +50,8 @@ func (f *fakeRemoteTransport) SendUpdateSubscription(req *livekit.UpdateDataSubs
 	return f.sendErr
 }
 
+func (f *fakeRemoteTransport) OnTrackReassigned(*RemoteTrack) {}
+
 func (f *fakeRemoteTransport) OnTrackPublished(track *RemoteTrack) {
 	f.published <- track
 }

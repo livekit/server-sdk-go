@@ -371,11 +371,27 @@ type Room struct {
 	remoteParticipants map[livekit.ParticipantIdentity]*RemoteParticipant
 	sidToIdentity      map[livekit.ParticipantID]livekit.ParticipantIdentity
 	sidDefers          map[livekit.ParticipantID]map[livekit.TrackID]func(p *RemoteParticipant)
-	metadata           string
-	activeRecording    bool
-	activeSpeakers     []Participant
-	serverInfo         *livekit.ServerInfo
-	regionURLProvider  *regionURLProvider
+	// replacedSIDs rejects stale updates until DISCONNECTED or expiry.
+	// Timers and the map are guarded by lock.
+	replacedSIDs map[livekit.ParticipantID]*time.Timer
+	// participantEvents queues each identity's participant and data track callbacks, which run
+	// in order on one goroutine per identity, while other identities' run concurrently. An
+	// identity has an entry while its goroutine is running. Guarded by eventsLock.
+	participantEvents map[livekit.ParticipantIdentity][]func()
+	// eventsClosed is set, and eventsDone closed, once the room disconnects; participant
+	// callbacks are dropped from then on. Guarded by eventsLock.
+	eventsClosed bool
+	eventsDone   chan struct{}
+	eventsLock   sync.Mutex
+	// updateLock is held for writing while a participant update is applied and its callbacks
+	// queued, and for reading while a media track checks its participant and publication and
+	// queues its place, so a track whose publication it sees lands after the publish.
+	updateLock        sync.RWMutex
+	metadata          string
+	activeRecording   bool
+	activeSpeakers    []Participant
+	serverInfo        *livekit.ServerInfo
+	regionURLProvider *regionURLProvider
 
 	sifTrailer []byte
 
@@ -395,6 +411,9 @@ func NewRoom(callback *RoomCallback) *Room {
 		remoteParticipants: make(map[livekit.ParticipantIdentity]*RemoteParticipant),
 		sidToIdentity:      make(map[livekit.ParticipantID]livekit.ParticipantIdentity),
 		sidDefers:          make(map[livekit.ParticipantID]map[livekit.TrackID]func(*RemoteParticipant)),
+		replacedSIDs:       make(map[livekit.ParticipantID]*time.Timer),
+		participantEvents:  make(map[livekit.ParticipantIdentity][]func()),
+		eventsDone:         make(chan struct{}),
 		callback:           NewRoomCallback(),
 		sidReady:           make(chan struct{}),
 		regionURLProvider:  newRegionURLProvider(),
@@ -612,22 +631,32 @@ func (r *Room) deferParticipantUpdate(sid livekit.ParticipantID, trackID livekit
 }
 
 func (r *Room) runParticipantDefers(sid livekit.ParticipantID, p *RemoteParticipant) {
+	fncs := r.takeParticipantDefers(sid)
+	if len(fncs) == 0 {
+		return
+	}
+	r.logDeferredUpdates(sid, p, len(fncs))
+	for _, fnc := range fncs {
+		fnc(p)
+	}
+}
+
+// takeParticipantDefers removes the participant's deferred updates and returns them.
+func (r *Room) takeParticipantDefers(sid livekit.ParticipantID) map[livekit.TrackID]func(p *RemoteParticipant) {
 	r.lock.Lock()
+	defer r.lock.Unlock()
 	fncs := r.sidDefers[sid]
 	delete(r.sidDefers, sid)
-	r.lock.Unlock()
+	return fncs
+}
 
-	if len(fncs) != 0 {
-		r.log.Infow(
-			"running deferred updates for participant",
-			"participant", p.Identity(),
-			"participantID", sid,
-			"numUpdates", len(fncs),
-		)
-		for _, fnc := range fncs {
-			fnc(p)
-		}
-	}
+func (r *Room) logDeferredUpdates(sid livekit.ParticipantID, p *RemoteParticipant, n int) {
+	r.log.Infow(
+		"running deferred updates for participant",
+		"participant", p.Identity(),
+		"participantID", sid,
+		"numUpdates", n,
+	)
 }
 
 func (r *Room) clearParticipantDefers(sid livekit.ParticipantID, pi *livekit.ParticipantInfo) {
@@ -732,19 +761,30 @@ func (r *Room) SifTrailer() []byte {
 }
 
 func (r *Room) addRemoteParticipant(pi *livekit.ParticipantInfo, updateExisting bool) *RemoteParticipant {
+	rp, events := r.addRemoteParticipantEvents(pi, updateExisting, false)
+	runEvents(events)
+	// nothing is queued for a participant added outside an update
+	rp.markStarted()
+	return rp
+}
+
+// addRemoteParticipantEvents adds or updates the participant and returns the callbacks that report
+// its metadata, attributes and tracks, for the caller to run.
+func (r *Room) addRemoteParticipantEvents(pi *livekit.ParticipantInfo, updateExisting, notifyConnect bool) (*RemoteParticipant, []func()) {
 	r.lock.Lock()
 	defer r.lock.Unlock()
 	rp, ok := r.remoteParticipants[livekit.ParticipantIdentity(pi.Identity)]
 	if ok {
+		var events []func()
 		if updateExisting {
-			rp.updateInfo(pi)
+			events = rp.updateInfoEvents(pi)
 			r.sidToIdentity[livekit.ParticipantID(pi.Sid)] = livekit.ParticipantIdentity(pi.Identity)
 		}
 
-		return rp
+		return rp, events
 	}
 
-	rp = newRemoteParticipant(pi, r.callback, r.engine, func(ssrc webrtc.SSRC) {
+	rp, events := newRemoteParticipant(pi, r, func(ssrc webrtc.SSRC) {
 		pli := []rtcp.Packet{
 			&rtcp.PictureLossIndication{SenderSSRC: uint32(ssrc), MediaSSRC: uint32(ssrc)},
 		}
@@ -752,9 +792,21 @@ func (r *Room) addRemoteParticipant(pi *livekit.ParticipantInfo, updateExisting 
 			_ = subscriber.pc.WriteRTCP(pli)
 		}
 	}, r.log.WithValues("participant", pi.Identity))
+	// Publish the completion channel with the participant. Participants in
+	// the join snapshot have no connect handler to wait for.
+	if notifyConnect {
+		rp.connectDone = make(chan struct{})
+		rp.tracksReady = make(chan struct{})
+		if len(pi.DataTracks) != 0 {
+			rp.initialDataTracks = make(map[livekit.TrackID]bool, len(pi.DataTracks))
+			for _, info := range pi.DataTracks {
+				rp.initialDataTracks[livekit.TrackID(info.GetSid())] = true
+			}
+		}
+	}
 	r.remoteParticipants[livekit.ParticipantIdentity(pi.Identity)] = rp
 	r.sidToIdentity[livekit.ParticipantID(pi.Sid)] = livekit.ParticipantIdentity(pi.Identity)
-	return rp
+	return rp, events
 }
 
 func (r *Room) sendSyncState() {
@@ -836,6 +888,13 @@ func (r *Room) sendSyncState() {
 }
 
 func (r *Room) cleanup() {
+	r.closeParticipantEvents()
+	r.lock.Lock()
+	for _, timer := range r.replacedSIDs {
+		timer.Stop()
+	}
+	clear(r.replacedSIDs)
+	r.lock.Unlock()
 	r.engine.Close()
 	r.LocalParticipant.closeTracks()
 	r.LocalParticipant.dataTracks.Shutdown()
@@ -1069,23 +1128,158 @@ func (r *Room) OnMediaTrack(track *webrtc.TrackRemote, receiver *webrtc.RTPRecei
 		// backwards compatibility
 		trackID = streamID
 	}
-	update := func(p *RemoteParticipant) {
+	r.onMediaTrack(livekit.ParticipantID(participantID), livekit.TrackID(trackID), func(p *RemoteParticipant) {
 		p.addSubscribedMediaTrack(track, trackID, receiver)
-	}
+	})
+}
 
-	rp := r.GetParticipantBySID(participantID)
+// onMediaTrack applies a subscribed media track with update, which reports it, or defers it until
+// its participant is known. It first waits for the participant's callbacks queued so far, so the
+// track is reported subscribed after it's reported published, giving a short connect handler
+// time to install its callbacks. A track whose publication hasn't arrived yet first waits
+// for it (waitPublication), then for the callbacks queued up to its publish. The subscribed
+// callbacks run on the caller's goroutine, one pion starts for each track, so they never hold up
+// the participant's queue. Callbacks about an earlier participant object under the same identity
+// or SID are always waited for (waitStarted); the wait for this object's own is bounded
+// (subscribedQueueWait), and past it, the track is reported ahead of them. A participant that left, or that a full reconnect
+// replaced, while the track waited gets nothing, as does any track once the room has
+// disconnected, and a track unpublished by the time its wait is over.
+func (r *Room) onMediaTrack(participantID livekit.ParticipantID, trackID livekit.TrackID, update func(p *RemoteParticipant)) {
+	// under updateLock, an update's state and its callbacks' place in the queue are seen together
+	r.updateLock.RLock()
+	rp := r.GetParticipantBySID(string(participantID))
 	if rp == nil {
 		r.log.Infow(
 			"could not find participant, deferring track update",
 			"participantID", participantID,
 			"trackID", trackID,
-			"streamID", streamID,
 		)
-		r.deferParticipantUpdate(livekit.ParticipantID(participantID), livekit.TrackID(trackID), update)
+		r.deferParticipantUpdate(participantID, trackID, update)
+		r.updateLock.RUnlock()
+		return
+	}
+	var reached <-chan struct{}
+	if rp.getPublication(string(trackID)) != nil {
+		reached = r.queueParticipantMark(rp.Identity())
+	}
+	r.updateLock.RUnlock()
+	if reached == nil {
+		if reached = r.waitPublication(rp, participantID, trackID); reached == nil {
+			return
+		}
+	}
+	if !r.waitStarted(rp) || !r.waitParticipantMark(reached, rp, trackID) || r.closed() ||
+		r.GetParticipantBySID(string(participantID)) != rp || rp.getPublication(string(trackID)) == nil {
 		return
 	}
 	update(rp)
-	r.runParticipantDefers(livekit.ParticipantID(participantID), rp)
+	r.runParticipantDefers(participantID, rp)
+}
+
+// publicationWait is how long a media track that arrives before its publication waits for it.
+const publicationWait = 5 * time.Second
+
+// waitPublication waits for the publication of a media track that arrived before it, then queues
+// the track's mark, after the publish, and returns it. It returns nil if the participant leaves,
+// the publication comes and goes between two polls, or the room disconnects, first. If the publication doesn't arrive in time, it queues
+// OnTrackSubscriptionFailed and returns nil.
+func (r *Room) waitPublication(rp *RemoteParticipant, participantID livekit.ParticipantID, trackID livekit.TrackID) <-chan struct{} {
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.Now().Add(publicationWait)
+	for {
+		select {
+		case <-r.eventsDone:
+			return nil
+		case <-ticker.C:
+		}
+		r.updateLock.RLock()
+		var reached <-chan struct{}
+		switch {
+		case r.GetParticipantBySID(string(participantID)) != rp:
+			// it left, which the app has been told of
+		case rp.getPublication(string(trackID)) != nil:
+			reached = r.queueParticipantMark(rp.Identity())
+		case rp.wasUnpublished(string(trackID)):
+			// published and unpublished between two polls, which the app has been told of; a
+			// track unpublished before it's reported subscribed is reported neither way
+		case time.Now().After(deadline):
+			sid := string(trackID)
+			r.queueParticipantEvents(rp.Identity(), func() {
+				rp.Callback.OnTrackSubscriptionFailed(sid, rp)
+				rp.roomCallback.OnTrackSubscriptionFailed(sid, rp)
+			})
+		default:
+			r.updateLock.RUnlock()
+			continue
+		}
+		r.updateLock.RUnlock()
+		return reached
+	}
+}
+
+// queueParticipantMark queues a mark after the callbacks queued so far for the identity, and
+// returns a channel that's closed once the queue reaches it.
+func (r *Room) queueParticipantMark(identity string) <-chan struct{} {
+	reached := make(chan struct{})
+	r.queueParticipantEvents(identity, func() { close(reached) })
+	return reached
+}
+
+// waitStarted waits, unbounded, for the queue to reach the participant object rp: for the
+// callbacks about an earlier object under its identity or SID, which a rejoin or a full reconnect
+// replaced, to run. A track of rp waits for them so an app keyed by identity or SID hears the old
+// object's unsubscribes and disconnect before the new subscribe. It reports false if the room
+// disconnects first. The bound on a track's wait (subscribedQueueWait) covers only rp's own
+// callbacks, which are the ones that can wait for the track.
+func (r *Room) waitStarted(rp *RemoteParticipant) bool {
+	select {
+	case <-rp.started:
+		return true
+	case <-r.eventsDone:
+		return false
+	}
+}
+
+// closed reports whether the room has disconnected, after which no participant callback runs.
+func (r *Room) closed() bool {
+	select {
+	case <-r.eventsDone:
+		return true
+	default:
+		return false
+	}
+}
+
+// subscribedQueueWait bounds how long a subscribed media track waits, once the queue has reached
+// its participant object (waitStarted), for that object's queued callbacks. A callback that waits for a later event about its own participant, such as
+// OnTrackPublished waiting for OnTrackSubscribed, would otherwise hold
+// the track, and so itself, forever. Past it, the track is reported subscribed while the
+// callbacks are still running, out of order, rather than not at all.
+const subscribedQueueWait = time.Second
+
+// A media subscription waits for both its queued mark and any connect
+// setup, sharing the existing media budget. Neither wait stalls updates.
+func (r *Room) waitParticipantMark(reached <-chan struct{}, rp *RemoteParticipant, trackID livekit.TrackID) bool {
+	timer := time.NewTimer(subscribedQueueWait)
+	defer timer.Stop()
+	for _, done := range []<-chan struct{}{reached, rp.tracksReady} {
+		if done == nil {
+			continue
+		}
+		select {
+		case <-done:
+		case <-r.eventsDone:
+			return false
+		case <-timer.C:
+			r.log.Warnw(
+				"participant callbacks still running, reporting track subscribed ahead of them", nil,
+				"participant", rp.Identity(), "trackID", trackID, "waited", subscribedQueueWait,
+			)
+			return true
+		}
+	}
+	return true
 }
 
 func (r *Room) OnRoomJoined(
@@ -1118,6 +1312,7 @@ func (r *Room) OnRoomJoined(
 }
 
 func (r *Room) OnDisconnected(reason livekit.DisconnectReason) {
+	r.closeParticipantEvents()
 	r.lock.Lock()
 	r.disconnectReason = reason
 	r.lock.Unlock()
@@ -1205,58 +1400,337 @@ func (r *Room) OnDataPacket(identity string, dataPacket DataPacket) {
 
 func (r *Room) OnParticipantUpdate(participants []*livekit.ParticipantInfo) {
 	applied := make([]*livekit.ParticipantInfo, 0, len(participants))
-	for _, pi := range participants {
+	// the local participant's callbacks run inline, so outside updateLock
+	local := make([]bool, len(participants))
+	for i, pi := range participants {
 		if pi.Sid == r.LocalParticipant.SID() || pi.Identity == r.LocalParticipant.Identity() {
+			local[i] = true
 			r.LocalParticipant.updateInfo(pi)
+		}
+	}
+	var events []participantEvent
+	r.updateLock.Lock()
+	for i, pi := range participants {
+		if local[i] {
 			applied = append(applied, pi)
 			continue
 		}
 
+		if r.takeReplacedSID(pi) {
+			// a participant replaced by a rejoin under its identity; its updates are stale
+			continue
+		}
 		rp := r.GetParticipantByIdentity(pi.Identity)
 		if rp != nil && rp.SID() != pi.Sid {
-			if pi.State == livekit.ParticipantInfo_DISCONNECTED {
-				// an earlier connection under this identity left; the current one stays
+			if pi.State == livekit.ParticipantInfo_DISCONNECTED || joinedBefore(joinedAtMs(pi), rp.joinedAtMs()) {
+				// an earlier connection under this identity; the current one stays
 				continue
 			}
 			// the identity rejoined as a new participant
-			r.OnParticipantDisconnect(rp, livekit.DisconnectReason_DUPLICATE_IDENTITY)
+			r.rememberReplacedSID(livekit.ParticipantID(rp.SID()))
+			events = append(events, eventsFor(rp.Identity(), r.removeParticipant(rp, livekit.DisconnectReason_DUPLICATE_IDENTITY))...)
 			rp = nil
 		}
 		applied = append(applied, pi)
 		isNew := rp == nil
 
 		if pi.State == livekit.ParticipantInfo_DISCONNECTED {
-			r.OnParticipantDisconnect(rp, pi.GetDisconnectReason())
+			if rp != nil {
+				events = append(events, eventsFor(rp.Identity(), r.removeParticipant(rp, pi.GetDisconnectReason()))...)
+			}
 		} else if isNew {
-			rp = r.addRemoteParticipant(pi, true)
+			var initial []func()
+			rp, initial = r.addRemoteParticipantEvents(pi, true, true)
 			r.clearParticipantDefers(livekit.ParticipantID(pi.Sid), pi)
-			r.runParticipantDefers(livekit.ParticipantID(pi.Sid), rp)
-			go r.callback.OnParticipantConnected(rp)
+			connected := rp
+			// its initial metadata, attributes and tracks are reported just before its connect, as
+			// when they ran inline, and after a rejoin's disconnect for the old participant; the
+			// mark before them is where callbacks about this participant object start
+			events = append(events, participantEvent{pi.Identity, connected.markStarted})
+			events = append(events, eventsFor(pi.Identity, initial)...)
+			events = append(events, participantEvent{pi.Identity, func() { r.reportParticipantConnected(connected) }})
+			events = append(events, r.deferredTrackEvent(pi, rp)...)
 		} else {
-			rp.updateInfo(pi)
+			changes := rp.updateInfoEvents(pi)
 			r.clearParticipantDefers(livekit.ParticipantID(pi.Sid), pi)
-			r.runParticipantDefers(livekit.ParticipantID(pi.Sid), rp)
+			events = append(events, eventsFor(pi.Identity, changes)...)
+			events = append(events, r.deferredTrackEvent(pi, rp)...)
 		}
 	}
+	for _, event := range events {
+		r.queueParticipantEvents(event.identity, event.run)
+	}
+	r.updateLock.Unlock()
+	// data track callbacks are queued under their publisher's identity, after these
 	r.remoteDataTracks.HandleParticipantUpdate(applied, r.LocalParticipant.Identity())
+}
+
+// Give a short connect handler time to install track callbacks. A handler
+// may itself wait for an initial data track or a media subscription, so only
+// disconnect and replacement wait for the handler to finish unconditionally.
+const trackSetupWait = 50 * time.Millisecond
+
+// Launch connect in queue order. Wait only for the handoff: the handler
+// itself may be waiting for the very next update on this queue.
+func (r *Room) reportParticipantConnected(rp *RemoteParticipant) {
+	started := make(chan struct{})
+	go func() {
+		releaseTracks := func() {
+			close(rp.tracksReady)
+			if len(rp.initialDataTracks) != 0 {
+				r.queueParticipantEvents(rp.Identity(), func() { r.flushInitialData(rp) })
+			}
+		}
+		timer := time.AfterFunc(trackSetupWait, releaseTracks)
+		defer func() {
+			if timer.Stop() {
+				releaseTracks()
+			}
+			close(rp.connectDone)
+		}()
+		if r.closed() {
+			close(started)
+			return
+		}
+		close(started)
+		r.callback.OnParticipantConnected(rp)
+	}()
+	<-started
+}
+
+// The join's data publications follow connect, including tracks carried
+// over to a new SID. Keep their ordered backlog off the update path.
+// Only the identity queue touches pendingData or flushes it.
+func (r *Room) queueDataTrackEvent(identity string, sid livekit.TrackID, publisher *RemoteParticipant, run func()) {
+	current := r.GetParticipantByIdentity(identity)
+	r.queueParticipantEvents(identity, func() {
+		// Keep the initial publications, their removals and any old
+		// publisher's removal together. New tracks can arrive during connect.
+		if current != nil && len(current.initialDataTracks) != 0 &&
+			(publisher != current || current.initialDataTracks[sid]) {
+			select {
+			case <-current.tracksReady:
+				r.flushInitialData(current)
+			default:
+				current.pendingData = append(current.pendingData, run)
+				return
+			}
+		}
+		if !r.closed() {
+			run()
+		}
+	})
+}
+
+func (r *Room) flushInitialData(rp *RemoteParticipant) {
+	pending := rp.pendingData
+	rp.pendingData = nil
+	for _, run := range pending {
+		if r.closed() {
+			return
+		}
+		run()
+	}
+}
+
+// deferredTrackEvent takes the participant's deferred track subscriptions and returns an event
+// that marks where they belong in its queue: after this update's callbacks, its connect and the
+// tracks' publishes among them. Each track is then reported as onMediaTrack reports one, on a
+// goroutine of its own since a subscribed callback may block for the track's life, once the queue
+// reaches the mark. Each track's publication exists now, so one that's gone by then was
+// unpublished, or its participant left, before the app was told of the subscription; it's
+// dropped, as is every track once the room has disconnected.
+func (r *Room) deferredTrackEvent(pi *livekit.ParticipantInfo, rp *RemoteParticipant) []participantEvent {
+	sid := livekit.ParticipantID(pi.Sid)
+	fncs := r.takeParticipantDefers(sid)
+	if len(fncs) == 0 {
+		return nil
+	}
+	r.logDeferredUpdates(sid, rp, len(fncs))
+	reached := make(chan struct{})
+	for trackID, fnc := range fncs {
+		go func() {
+			if !r.waitStarted(rp) || !r.waitParticipantMark(reached, rp, trackID) || r.closed() ||
+				r.GetParticipantBySID(pi.Sid) != rp || rp.getPublication(string(trackID)) == nil {
+				return
+			}
+			fnc(rp)
+		}()
+	}
+	return []participantEvent{{pi.Identity, func() { close(reached) }}}
+}
+
+// An old DISCONNECTED may be lost across a signal interruption. Keep a
+// minute of protection for updates without distinct join times. Earlier
+// timestamps are still rejected independently after the timer expires.
+func (r *Room) rememberReplacedSID(sid livekit.ParticipantID) {
+	r.lock.Lock()
+	defer r.lock.Unlock()
+	if r.closed() {
+		return
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(time.Minute, func() {
+		r.lock.Lock()
+		defer r.lock.Unlock()
+		if r.replacedSIDs[sid] == timer {
+			delete(r.replacedSIDs, sid)
+		}
+	})
+	r.replacedSIDs[sid] = timer
+}
+
+// takeReplacedSID reports whether pi comes from a participant replaced by a rejoin, and forgets
+// the SID once its DISCONNECTED update arrives.
+func (r *Room) takeReplacedSID(pi *livekit.ParticipantInfo) bool {
+	sid := livekit.ParticipantID(pi.Sid)
+	r.lock.Lock()
+	defer r.lock.Unlock()
+	timer, replaced := r.replacedSIDs[sid]
+	if !replaced {
+		return false
+	}
+	if pi.State == livekit.ParticipantInfo_DISCONNECTED {
+		timer.Stop()
+		delete(r.replacedSIDs, sid)
+	}
+	return true
+}
+
+// joinedBefore reports whether join time a is strictly before b, both in milliseconds. A zero
+// time is unknown and never before another.
+func joinedBefore(a, b int64) bool {
+	return a != 0 && b != 0 && a < b
+}
+
+func joinedAtMs(pi *livekit.ParticipantInfo) int64 {
+	if pi.JoinedAtMs != 0 {
+		return pi.JoinedAtMs
+	}
+	return pi.JoinedAt * 1000
 }
 
 func (r *Room) OnParticipantDisconnect(rp *RemoteParticipant, reason livekit.DisconnectReason) {
 	if rp == nil {
 		return
 	}
+	r.updateLock.Lock()
+	defer r.updateLock.Unlock()
+	r.queueParticipantEvents(rp.Identity(), r.removeParticipant(rp, reason)...)
+}
 
+// participantEvent is a callback about the participant with the given identity.
+type participantEvent struct {
+	identity string
+	run      func()
+}
+
+// eventsFor returns each callback as its own event, so once the room disconnects, those not yet
+// run are dropped.
+func eventsFor(identity string, callbacks []func()) []participantEvent {
+	events := make([]participantEvent, 0, len(callbacks))
+	for _, run := range callbacks {
+		events = append(events, participantEvent{identity, run})
+	}
+	return events
+}
+
+// queueParticipantEvents runs callbacks about the participant with this identity after those
+// already queued for it, off the caller's goroutine. So a rejoin's disconnect for the old
+// participant comes before the connect for the new one, and a data track it carried over is
+// reported after both. Each identity's callbacks run on their own goroutine, so a callback that
+// blocks holds up only its own identity's. Once the room disconnects, they're dropped.
+func (r *Room) queueParticipantEvents(identity string, events ...func()) {
+	if len(events) == 0 {
+		return
+	}
+	id := livekit.ParticipantIdentity(identity)
+	r.eventsLock.Lock()
+	if r.eventsClosed {
+		r.eventsLock.Unlock()
+		return
+	}
+	queue, running := r.participantEvents[id]
+	r.participantEvents[id] = append(queue, events...)
+	r.eventsLock.Unlock()
+	if !running {
+		go r.drainParticipantEvents(id)
+	}
+}
+
+func (r *Room) drainParticipantEvents(id livekit.ParticipantIdentity) {
+	for {
+		r.eventsLock.Lock()
+		queue := r.participantEvents[id]
+		if len(queue) == 0 {
+			delete(r.participantEvents, id)
+			r.eventsLock.Unlock()
+			return
+		}
+		event := queue[0]
+		queue[0] = nil
+		r.participantEvents[id] = queue[1:]
+		r.eventsLock.Unlock()
+		event()
+	}
+}
+
+// closeParticipantEvents drops the participant callbacks still queued, and any queued later, as
+// the room disconnects. A callback already running finishes; each identity's goroutine then finds
+// its queue empty and exits.
+func (r *Room) closeParticipantEvents() {
+	r.eventsLock.Lock()
+	defer r.eventsLock.Unlock()
+	if r.eventsClosed {
+		return
+	}
+	r.eventsClosed = true
+	for id, queue := range r.participantEvents {
+		clear(queue)
+		r.participantEvents[id] = queue[:0]
+	}
+	close(r.eventsDone)
+}
+
+// removeParticipant removes rp from the room and returns the callbacks that report its subscribed
+// tracks unsubscribed and then report it.
+func (r *Room) removeParticipant(rp *RemoteParticipant, reason livekit.DisconnectReason) []func() {
 	r.lock.Lock()
+	if r.remoteParticipants[livekit.ParticipantIdentity(rp.Identity())] != rp {
+		r.lock.Unlock()
+		return nil // a duplicate leave or an old object from before a rejoin
+	}
 	delete(r.remoteParticipants, livekit.ParticipantIdentity(rp.Identity()))
 	delete(r.sidToIdentity, livekit.ParticipantID(rp.SID()))
 	delete(r.sidDefers, livekit.ParticipantID(rp.SID()))
 	r.lock.Unlock()
 
-	rp.unpublishAllTracks()
+	unsubscribed := rp.unpublishAllTracks()
 	r.LocalParticipant.handleParticipantDisconnected(rp.Identity())
 
+	rp.lock.Lock()
 	rp.info.DisconnectReason = reason
-	go r.callback.OnParticipantDisconnected(rp)
+	rp.lock.Unlock()
+	return append(unsubscribed, func() {
+		if rp.connectDone != nil {
+			select {
+			case <-rp.tracksReady:
+				// The queued flush may be behind this disconnect. Deliver
+				// pending tracks before joining a handler waiting for one.
+				r.flushInitialData(rp)
+			case <-r.eventsDone:
+				return
+			}
+			select {
+			case <-rp.connectDone:
+			case <-r.eventsDone:
+				return
+			}
+		}
+		if !r.closed() {
+			r.callback.OnParticipantDisconnected(rp)
+		}
+	})
 }
 
 func (r *Room) OnSpeakersChanged(speakerUpdates []*livekit.SpeakerInfo) {

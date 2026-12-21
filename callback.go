@@ -26,6 +26,36 @@ import (
 // Deleted attributes will have empty string value in the changed map.
 type ParticipantAttributesChangedFunc func(changed map[string]string, p Participant)
 
+// ParticipantCallback holds a participant's event handlers.
+//
+// For a remote participant, OnTrackPublished, OnTrackUnpublished, OnTrackMuted, OnTrackUnmuted,
+// OnTrackUnsubscribed, OnTrackSubscriptionFailed, OnMetadataChanged, OnAttributesChanged,
+// OnDataTrackPublished and OnDataTrackUnpublished, with the room's OnParticipantConnected and
+// OnParticipantDisconnected, are queued: they run off the signal goroutine, in the order of the
+// updates they report, after those already reported for the same identity, while different
+// identities' run concurrently. A new participant's initial metadata, attributes and tracks are
+// reported just before its OnParticipantConnected. That handler runs on its own
+// goroutine and may overlap subsequent updates. Avoid changing callback fields concurrently
+// with delivery. Initial data track announcements and media subscriptions give
+// OnParticipantConnected up to 50 ms for setup, then may overlap it. OnParticipantDisconnected
+// waits for OnParticipantConnected to return, as does the next participant under the
+// same identity. Queued callbacks still waiting when the room disconnects are dropped.
+//
+// OnTrackSubscribed runs on a goroutine of its own once the callbacks queued before the track
+// arrived, or before its publication did if the track came first, have run, so after the track's
+// OnTrackPublished, and always after the callbacks about an earlier participant under the same
+// identity or SID (a rejoin, a full reconnect). It waits for its own participant's callbacks for at
+// most a second: if they're still running then, as when one waits for this OnTrackSubscribed, it
+// runs anyway, ahead of them. A track's OnTrackUnsubscribed waits for its OnTrackSubscribed, if
+// still running, to return, holding up the identity's queue meanwhile; the unsubscribes of one
+// removal (a participant leaving, an update unpublishing tracks) wait at most a second in all. A
+// subscribed callback that runs as long as the track does is told it's unsubscribed while it
+// runs. A track unpublished before it's subscribed is reported neither subscribed nor
+// unsubscribed.
+//
+// The room applies an update before its callbacks run, so a participant or publication read
+// inside a callback shows its current state, which may include later updates still to be
+// reported: take what changed from the callback and its arguments.
 type ParticipantCallback struct {
 	// for local participant
 	OnLocalTrackPublished   func(publication *LocalTrackPublication, lp *LocalParticipant)

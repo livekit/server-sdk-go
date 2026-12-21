@@ -41,6 +41,9 @@ type RemoteTransport interface {
 	SendUpdateSubscription(req *livekit.UpdateDataSubscription) error
 	OnTrackPublished(track *RemoteTrack)
 	OnTrackUnpublished(track *RemoteTrack)
+	// OnTrackReassigned reports a known track republished under a new SID, as after its
+	// publisher's full reconnect. The track stays published and keeps its subscriptions.
+	OnTrackReassigned(track *RemoteTrack)
 }
 
 // Decryptor opens end-to-end encrypted frame payloads.
@@ -148,7 +151,7 @@ func (m *RemoteManager) handlePublicationUpdates(updates map[string][]Info) {
 	if len(updates) == 0 {
 		return
 	}
-	var published, unpublished, resubscribe []*RemoteTrack
+	var published, unpublished, reassigned, resubscribe []*RemoteTrack
 
 	m.mu.Lock()
 	for publisherIdentity, infos := range updates {
@@ -158,8 +161,9 @@ func (m *RemoteManager) handlePublicationUpdates(updates map[string][]Info) {
 			if _, known := m.descriptors[info.SID]; known {
 				continue
 			}
-			if track, reassigned := m.reassignSIDLocked(publisherIdentity, info); reassigned {
-				if track != nil {
+			if track, resub, ok := m.reassignSIDLocked(publisherIdentity, info); ok {
+				reassigned = append(reassigned, track)
+				if resub {
 					resubscribe = append(resubscribe, track)
 				}
 				continue
@@ -187,6 +191,9 @@ func (m *RemoteManager) handlePublicationUpdates(updates map[string][]Info) {
 	for _, track := range resubscribe {
 		track.resendSubscription()
 	}
+	for _, track := range reassigned {
+		m.params.Transport.OnTrackReassigned(track)
+	}
 	for _, track := range published {
 		m.params.Transport.OnTrackPublished(track)
 	}
@@ -196,11 +203,10 @@ func (m *RemoteManager) handlePublicationUpdates(updates map[string][]Info) {
 }
 
 // reassignSIDLocked detects a track republished under a new SID after its publisher's full
-// reconnect: publisher identity and handle are stable across republications. It reports whether
-// the SID was reassigned and, if a subscription must be re-requested under the new SID, the
-// track to resubscribe.
-func (m *RemoteManager) reassignSIDLocked(publisherIdentity string, info Info) (*RemoteTrack, bool) {
-	var track *RemoteTrack
+// reconnect: publisher identity and handle are stable across republications. It returns the
+// track and whether its subscription must be re-requested under the new SID, and reports whether
+// the SID was reassigned.
+func (m *RemoteManager) reassignSIDLocked(publisherIdentity string, info Info) (track *RemoteTrack, resubscribe, ok bool) {
 	for _, candidate := range m.descriptors {
 		if candidate.publisherIdentity == publisherIdentity && candidate.pubHandle == info.pubHandle {
 			track = candidate
@@ -208,19 +214,16 @@ func (m *RemoteManager) reassignSIDLocked(publisherIdentity string, info Info) (
 		}
 	}
 	if track == nil {
-		return nil, false
+		return nil, false, false
 	}
-	oldSID, subscribed, ok := track.reassignSID(info)
-	if !ok {
-		return nil, false
+	oldSID, subscribed, reassigned := track.reassignSID(info)
+	if !reassigned {
+		return nil, false, false
 	}
 	delete(m.descriptors, oldSID)
 	m.descriptors[info.SID] = track
-	if subscribed {
-		// the SFU does not carry subscriptions across the publisher's full reconnect
-		return track, true
-	}
-	return nil, true
+	// the SFU does not carry subscriptions across the publisher's full reconnect
+	return track, subscribed, true
 }
 
 func schemaEqual(a, b *SchemaID) bool {
