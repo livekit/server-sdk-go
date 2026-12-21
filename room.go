@@ -357,6 +357,7 @@ type trackPublicationWithJoin struct {
 }
 
 type Room struct {
+	signalTrackSubscribed   trackSubscribedHandler
 	log                     protoLogger.Logger
 	useSinglePeerConnection bool
 	engine                  *RTCEngine
@@ -370,7 +371,7 @@ type Room struct {
 
 	remoteParticipants map[livekit.ParticipantIdentity]*RemoteParticipant
 	sidToIdentity      map[livekit.ParticipantID]livekit.ParticipantIdentity
-	sidDefers          map[livekit.ParticipantID]map[livekit.TrackID]func(p *RemoteParticipant)
+	sidDefers          map[livekit.ParticipantID]map[livekit.TrackID]deferredTrackUpdate
 	metadata           string
 	activeRecording    bool
 	activeSpeakers     []Participant
@@ -394,7 +395,7 @@ func NewRoom(callback *RoomCallback) *Room {
 		log:                logger,
 		remoteParticipants: make(map[livekit.ParticipantIdentity]*RemoteParticipant),
 		sidToIdentity:      make(map[livekit.ParticipantID]livekit.ParticipantIdentity),
-		sidDefers:          make(map[livekit.ParticipantID]map[livekit.TrackID]func(*RemoteParticipant)),
+		sidDefers:          make(map[livekit.ParticipantID]map[livekit.TrackID]deferredTrackUpdate),
 		callback:           NewRoomCallback(),
 		sidReady:           make(chan struct{}),
 		regionURLProvider:  newRegionURLProvider(),
@@ -412,27 +413,45 @@ func NewRoom(callback *RoomCallback) *Room {
 	return r
 }
 
-// ConnectToRoom creates and joins the room
+// ConnectToRoom creates and joins a room. If the join fails, no room callbacks
+// are delivered. On success, callbacks held during the join replay asynchronously
+// and may start before ConnectToRoom returns. After a short wait shared by the
+// entire replay, independent callbacks may overlap. Inline signal
+// callbacks retain their order across participants and tracks. A slow signal
+// handler delays later signal updates. Data packets have their own order.
+// After the replay budget expires, OnDisconnected and OnDisconnectedWithReason
+// may overtake pending updates, in that order.
 func ConnectToRoom(url string, info ConnectInfo, callback *RoomCallback, opts ...ConnectOption) (*Room, error) {
-	room := NewRoom(callback)
+	gate := &callbackGate{}
+	room := gate.newRoom(callback)
 	err := room.Join(url, info, opts...)
 	if err != nil {
-		// The caller gets no room to disconnect, so release what NewRoom started here.
-		room.cleanup()
+		// The caller gets no room to disconnect, so disconnect it here: a join can fail after the
+		// engine has connected (a publish-with-join timeout), and only Disconnect tells the server
+		// the participant left. The callbacks held during the join, and any after, are dropped.
+		gate.drop()
+		room.Disconnect()
 		return nil, err
 	}
+	gate.open()
 	return room, nil
 }
 
-// ConnectToRoomWithToken creates and joins the room
+// ConnectToRoomWithToken creates and joins a room with a token. Callbacks
+// follow the same rules as [ConnectToRoom].
 func ConnectToRoomWithToken(url, token string, callback *RoomCallback, opts ...ConnectOption) (*Room, error) {
-	room := NewRoom(callback)
+	gate := &callbackGate{}
+	room := gate.newRoom(callback)
 	err := room.JoinWithToken(url, token, opts...)
 	if err != nil {
-		// The caller gets no room to disconnect, so release what NewRoom started here.
-		room.cleanup()
+		// The caller gets no room to disconnect, so disconnect it here: a join can fail after the
+		// engine has connected (a publish-with-join timeout), and only Disconnect tells the server
+		// the participant left. The callbacks held during the join, and any after, are dropped.
+		gate.drop()
+		room.Disconnect()
 		return nil, err
 	}
+	gate.open()
 	return room, nil
 }
 
@@ -481,7 +500,9 @@ func (r *Room) PrepareConnection(url, token string, opts ...ConnectOption) error
 }
 
 // Join - joins the room with default permissions. If it fails, call Disconnect to release the
-// room's resources, or use ConnectToRoom, which does.
+// room's resources, or use ConnectToRoom, which does. Calling Join again on the same Room is safe
+// only when the failure came before the engine connected. A failure after it (for example,
+// publishing a track with the join) leaves the engine connected, so Disconnect and use a new Room.
 func (r *Room) Join(url string, info ConnectInfo, opts ...ConnectOption) error {
 	return r.JoinWithContext(context.Background(), url, info, opts...)
 }
@@ -606,17 +627,20 @@ func (r *Room) ConnectionState() ConnectionState {
 	return ConnectionStateDisconnected
 }
 
-func (r *Room) deferParticipantUpdate(sid livekit.ParticipantID, trackID livekit.TrackID, fnc func(p *RemoteParticipant)) {
+type trackSubscribedHandler func(*webrtc.TrackRemote, *RemoteTrackPublication, *RemoteParticipant)
+type deferredTrackUpdate func(*RemoteParticipant, trackSubscribedHandler)
+
+func (r *Room) deferParticipantUpdate(sid livekit.ParticipantID, trackID livekit.TrackID, fnc deferredTrackUpdate) {
 	r.lock.Lock()
 	defer r.lock.Unlock()
 
 	if r.sidDefers[sid] == nil {
-		r.sidDefers[sid] = make(map[livekit.TrackID]func(p *RemoteParticipant))
+		r.sidDefers[sid] = make(map[livekit.TrackID]deferredTrackUpdate)
 	}
 	r.sidDefers[sid][trackID] = fnc
 }
 
-func (r *Room) runParticipantDefers(sid livekit.ParticipantID, p *RemoteParticipant) {
+func (r *Room) runParticipantDefers(sid livekit.ParticipantID, p *RemoteParticipant, subscribed trackSubscribedHandler) {
 	r.lock.Lock()
 	fncs := r.sidDefers[sid]
 	delete(r.sidDefers, sid)
@@ -630,7 +654,7 @@ func (r *Room) runParticipantDefers(sid livekit.ParticipantID, p *RemoteParticip
 			"numUpdates", len(fncs),
 		)
 		for _, fnc := range fncs {
-			fnc(p)
+			fnc(p, subscribed)
 		}
 	}
 }
@@ -1074,8 +1098,8 @@ func (r *Room) OnMediaTrack(track *webrtc.TrackRemote, receiver *webrtc.RTPRecei
 		// backwards compatibility
 		trackID = streamID
 	}
-	update := func(p *RemoteParticipant) {
-		p.addSubscribedMediaTrack(track, trackID, receiver)
+	update := func(p *RemoteParticipant, subscribed trackSubscribedHandler) {
+		p.addSubscribedMediaTrack(track, trackID, receiver, subscribed)
 	}
 
 	rp := r.GetParticipantBySID(participantID)
@@ -1089,8 +1113,8 @@ func (r *Room) OnMediaTrack(track *webrtc.TrackRemote, receiver *webrtc.RTPRecei
 		r.deferParticipantUpdate(livekit.ParticipantID(participantID), livekit.TrackID(trackID), update)
 		return
 	}
-	update(rp)
-	r.runParticipantDefers(livekit.ParticipantID(participantID), rp)
+	update(rp, nil)
+	r.runParticipantDefers(livekit.ParticipantID(participantID), rp, nil)
 }
 
 func (r *Room) OnRoomJoined(
@@ -1223,7 +1247,7 @@ func (r *Room) OnParticipantUpdate(participants []*livekit.ParticipantInfo) {
 		} else if isNew {
 			rp = r.addRemoteParticipant(pi, true)
 			r.clearParticipantDefers(livekit.ParticipantID(pi.Sid), pi)
-			r.runParticipantDefers(livekit.ParticipantID(pi.Sid), rp)
+			r.runParticipantDefers(livekit.ParticipantID(pi.Sid), rp, r.signalTrackSubscribed)
 			go r.callback.OnParticipantConnected(rp)
 		} else {
 			oldSid := livekit.ParticipantID(rp.SID())
@@ -1243,7 +1267,7 @@ func (r *Room) OnParticipantUpdate(participants []*livekit.ParticipantInfo) {
 				r.lock.Unlock()
 			}
 			r.clearParticipantDefers(livekit.ParticipantID(pi.Sid), pi)
-			r.runParticipantDefers(newSid, rp)
+			r.runParticipantDefers(newSid, rp, r.signalTrackSubscribed)
 		}
 	}
 	r.remoteDataTracks.HandleParticipantUpdate(participants, r.LocalParticipant.Identity())
