@@ -214,7 +214,7 @@ func (w *baseStreamWriter[T]) writeStreamBytes(chunks [][]byte, onDone *func()) 
 	w.lock.Lock()
 	chunkIndex := w.chunkIndex
 
-	for i := 0; i < len(chunks) && !w.closed.IsBroken(); i++ {
+	for i := 0; i < len(chunks) && !w.closed.IsBroken() && w.Err() == nil; i++ {
 		chunk := chunks[i]
 
 		if err := w.engine.waitForBufferStatusLow(protocol.DataPacket_RELIABLE); err != nil {

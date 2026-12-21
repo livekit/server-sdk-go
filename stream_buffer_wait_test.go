@@ -44,6 +44,19 @@ func TestAStreamWriteToAStalledChannelGivesUp(t *testing.T) {
 	waitFor(t, written, 10*time.Second, "Write")
 	assert.ErrorIs(t, w.Err(), ErrDataBufferTimeout)
 
+	// A later write cannot fill the gap left by the first write timing out.
+	checkedBuffer := make(chan struct{}, 1)
+	sender.engine.bufferStatusLow = func(livekit.DataPacket_Kind) bool {
+		checkedBuffer <- struct{}{}
+		return true
+	}
+	secondDone := make(chan struct{})
+	onSecondDone := func() { close(secondDone) }
+	w.Write("later", &onSecondDone)
+	waitFor(t, secondDone, 5*time.Second, "second Write")
+	assert.Empty(t, checkedBuffer)
+	assert.ErrorIs(t, w.Err(), ErrDataBufferTimeout)
+
 	closed := make(chan struct{})
 	go func() {
 		w.Close()
