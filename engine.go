@@ -376,6 +376,18 @@ func (e *RTCEngine) OnClose(onClose func()) {
 	e.onCloseLock.Unlock()
 }
 
+// Register under the same lock that Close uses to take the callbacks.
+// Once closing has begun the caller must abort the writer itself.
+func (e *RTCEngine) registerStreamAbort(abort func()) bool {
+	e.onCloseLock.Lock()
+	defer e.onCloseLock.Unlock()
+	if e.closed.Load() {
+		return false
+	}
+	e.onClose = append(e.onClose, abort)
+	return true
+}
+
 func (e *RTCEngine) Close() {
 	if !e.closed.CompareAndSwap(false, true) {
 		return
@@ -1426,10 +1438,14 @@ func (e *RTCEngine) isBufferStatusLow(kind livekit.DataPacket_Kind) bool {
 	return false
 }
 
-func (e *RTCEngine) waitForBufferStatusLow(kind livekit.DataPacket_Kind) {
+func (e *RTCEngine) waitForBufferStatusLow(kind livekit.DataPacket_Kind) error {
 	for !e.isBufferStatusLow(kind) {
+		if e.closed.Load() {
+			return ErrAborted
+		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	return nil
 }
 
 func (e *RTCEngine) SendAddTrack(addTrack *livekit.AddTrackRequest) error {

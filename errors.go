@@ -43,4 +43,5 @@ var (
 	ErrPublishRequiresSinglePC  = errors.New("WithTrack requires WithSinglePeerConnection() to be enabled")
 	ErrNALTooLarge              = errors.New("length-prefixed NAL exceeds the maximum size")
 	ErrTrackClosed              = errors.New("track is closed")
+	ErrWriteNotSent             = errors.New("stream closed before an accepted write was sent")
 )

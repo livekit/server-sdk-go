@@ -997,8 +997,8 @@ func (p *LocalParticipant) StreamText(options StreamTextOptions) *TextStreamWrit
 	}
 
 	var totalSize *uint64
-	if options.TotalSize != 0 {
-		totalSize = &options.TotalSize
+	if size := options.TotalSize; size != 0 {
+		totalSize = &size
 	}
 
 	info := TextStreamInfo{
@@ -1032,11 +1032,12 @@ func (p *LocalParticipant) StreamText(options StreamTextOptions) *TextStreamWrit
 		}
 	}
 
-	writer := newTextStreamWriter(info, header, p.engine, options.DestinationIdentities, options.OnProgress)
+	writer := newTextStreamWriter(info, header, p.engine, options.DestinationIdentities, options.OnProgress, options.OnComplete)
 
-	p.engine.OnClose(func() {
+	// a stream still open when the engine closes is incomplete
+	if !p.engine.registerStreamAbort(writer.Close) {
 		writer.Close()
-	})
+	}
 
 	return writer
 }
@@ -1067,6 +1068,7 @@ func (p *LocalParticipant) SendText(text string, options StreamTextOptions) *Tex
 		progresses.Store(i, float64(0))
 	}
 
+	reportProgress := options.OnProgress
 	handleProgress := func(progress float64, id int) {
 		progresses.Store(id, progress)
 
@@ -1076,8 +1078,8 @@ func (p *LocalParticipant) SendText(text string, options StreamTextOptions) *Tex
 			return true
 		})
 
-		if options.OnProgress != nil {
-			options.OnProgress(totalProgress / float64(numberOfAttachments+1))
+		if reportProgress != nil {
+			reportProgress(totalProgress / float64(numberOfAttachments+1))
 		}
 	}
 
@@ -1121,8 +1123,8 @@ func (p *LocalParticipant) StreamBytes(options StreamBytesOptions) *ByteStreamWr
 	}
 
 	var totalSize *uint64
-	if options.TotalSize != 0 {
-		totalSize = &options.TotalSize
+	if size := options.TotalSize; size != 0 {
+		totalSize = &size
 	}
 
 	info := ByteStreamInfo{
@@ -1155,18 +1157,21 @@ func (p *LocalParticipant) StreamBytes(options StreamBytesOptions) *ByteStreamWr
 		info.Name = options.FileName
 	}
 
-	writer := newByteStreamWriter(info, header, p.engine, options.DestinationIdentities, options.OnProgress)
+	writer := newByteStreamWriter(info, header, p.engine, options.DestinationIdentities, options.OnProgress, options.OnComplete)
 
-	p.engine.OnClose(func() {
+	// a stream still open when the engine closes is incomplete
+	if !p.engine.registerStreamAbort(writer.Close) {
 		writer.Close()
-	})
+	}
 
 	return writer
 }
 
 // SendFile sends a file to other participants as a byte stream.
 // Returns ByteStreamInfo that can be used to get metadata about the stream.
-// Returns an error if the file cannot be read.
+// Returns an error if the file cannot be read. If the initial stat fails,
+// no stream is created and OnComplete does not run. Once the stream opens,
+// OnComplete reports the first read or send error, or nil on local success.
 func (p *LocalParticipant) SendFile(filePath string, options StreamBytesOptions) (*ByteStreamInfo, error) {
 	if options.TotalSize == 0 {
 		fileInfo, err := os.Stat(filePath)
@@ -1185,6 +1190,7 @@ func (p *LocalParticipant) SendFile(filePath string, options StreamBytesOptions)
 
 	fileBytes, err := os.ReadFile(filePath)
 	if err != nil {
+		writer.setErr(err)
 		writer.Close()
 		return nil, err
 	}
