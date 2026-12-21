@@ -1,6 +1,7 @@
 package lksdk
 
 import (
+	"io"
 	"testing"
 	"time"
 
@@ -8,6 +9,62 @@ import (
 	"github.com/pion/webrtc/v5"
 	"github.com/stretchr/testify/require"
 )
+
+func TestStreamReadersReportTrailerResult(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reason string
+	}{
+		{name: "complete"},
+		{name: "interrupted", reason: streamTrailerInterrupted},
+		{name: "other remote error", reason: "error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			room := NewRoom(nil)
+			defer room.engine.Close()
+
+			type result struct {
+				payload string
+				err     error
+			}
+			text, binary := make(chan result, 1), make(chan result, 1)
+			require.NoError(t, room.RegisterTextStreamHandler("text", func(r *TextStreamReader, _ string) {
+				data, err := io.ReadAll(r)
+				text <- result{payload: string(data), err: err}
+			}))
+			require.NoError(t, room.RegisterByteStreamHandler("binary", func(r *ByteStreamReader, _ string) {
+				binary <- result{payload: string(r.ReadAll()), err: r.Err()}
+			}))
+
+			room.OnStreamHeader(&livekit.DataStream_Header{
+				StreamId:      "text",
+				Topic:         "text",
+				ContentHeader: &livekit.DataStream_Header_TextHeader{},
+			}, "sender")
+			room.OnStreamHeader(&livekit.DataStream_Header{
+				StreamId:      "binary",
+				Topic:         "binary",
+				ContentHeader: &livekit.DataStream_Header_ByteHeader{ByteHeader: &livekit.DataStream_ByteHeader{}},
+			}, "sender")
+
+			for _, id := range []string{"text", "binary"} {
+				room.OnStreamChunk(&livekit.DataStream_Chunk{StreamId: id, Content: []byte("first chunk")})
+				room.OnStreamTrailer(&livekit.DataStream_Trailer{StreamId: id, Reason: tc.reason})
+			}
+
+			for _, done := range []<-chan result{text, binary} {
+				got := awaitStreamResult(t, done)
+				require.Equal(t, "first chunk", got.payload)
+				if tc.reason == "" {
+					require.NoError(t, got.err)
+				} else {
+					require.ErrorIs(t, got.err, ErrStreamInterrupted)
+					require.ErrorContains(t, got.err, tc.reason)
+				}
+			}
+		})
+	}
+}
 
 // A stream whose chunks can't be sent reports it through Err, rather than only logging it.
 func TestAStreamThatCantBeSentReportsTheError(t *testing.T) {

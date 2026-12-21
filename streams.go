@@ -368,7 +368,9 @@ type baseStreamReader struct {
 	lock   sync.Mutex
 	cond   *sync.Cond
 
-	onProgress *func(progress float64)
+	// Set once, before closed is published.
+	terminalErr error
+	onProgress  *func(progress float64)
 }
 
 func newBaseStreamReader(totalByteSize *uint64) *baseStreamReader {
@@ -384,14 +386,14 @@ func newBaseStreamReader(totalByteSize *uint64) *baseStreamReader {
 
 // writes a chunk to the read buffer
 func (r *baseStreamReader) enqueue(chunk *protocol.DataStream_Chunk) {
+	r.lock.Lock()
+	defer r.lock.Unlock()
 	if r.closed.Load() {
 		return
 	}
 	// write seems to handle growing the buffer if needed
-	r.lock.Lock()
 	r.readBuffer.Write(chunk.Content)
 	r.cond.Broadcast()
-	r.lock.Unlock()
 }
 
 // OnProgress sets the callback function that will be called when the stream is being read
@@ -418,21 +420,23 @@ func (r *baseStreamReader) waitForData() {
 	}
 }
 
-// handles the EOF error before the stream is closed
-func (r *baseStreamReader) handleEOFBeforeStreamClosed(err error) error {
-	if err == io.EOF {
-		if r.closed.Load() {
-			return io.EOF
-		} else {
-			return nil
-		}
+// A buffer boundary only becomes a terminal result once the stream has closed.
+func (r *baseStreamReader) readResult(err error) error {
+	if err != io.EOF {
+		return err
 	}
-	return err
+	if !r.closed.Load() {
+		return nil
+	}
+	if r.terminalErr != nil {
+		return r.terminalErr
+	}
+	return io.EOF
 }
 
 // Read reads the next len(p) bytes from the stream or until the stream buffer is drained.
-// The return value is the number of bytes read.
-// If the buffer has no data to return, it will wait for a write to the stream or return io.EOF if the stream is closed.
+// Once the stream has closed and buffered data is drained, Read returns io.EOF
+// on normal completion or the terminal error on interruption.
 func (r *baseStreamReader) Read(bytes []byte) (int, error) {
 	r.lock.Lock()
 	defer r.lock.Unlock()
@@ -441,11 +445,11 @@ func (r *baseStreamReader) Read(bytes []byte) (int, error) {
 
 	n, err := r.readBuffer.Read(bytes)
 	r.maybeCallOnProgress(n)
-	return n, r.handleEOFBeforeStreamClosed(err)
+	return n, r.readResult(err)
 }
 
 // ReadByte reads and returns the next byte from the buffer.
-// If no byte is available, it will wait for a write to the stream or return io.EOF if the stream is closed.
+// If no byte is available, it waits for data or returns the terminal result.
 func (r *baseStreamReader) ReadByte() (byte, error) {
 	r.lock.Lock()
 	defer r.lock.Unlock()
@@ -453,8 +457,10 @@ func (r *baseStreamReader) ReadByte() (byte, error) {
 	r.waitForData()
 
 	n, err := r.readBuffer.ReadByte()
-	r.maybeCallOnProgress(1)
-	return n, r.handleEOFBeforeStreamClosed(err)
+	if err == nil {
+		r.maybeCallOnProgress(1)
+	}
+	return n, r.readResult(err)
 }
 
 // ReadBytes reads until the first occurrence of delim in the input, returning a slice containing the data up to and including the delimiter.
@@ -468,16 +474,25 @@ func (r *baseStreamReader) ReadBytes(delim byte) ([]byte, error) {
 
 	n, err := r.readBuffer.ReadBytes(delim)
 	r.maybeCallOnProgress(len(n))
-	return n, r.handleEOFBeforeStreamClosed(err)
+	return n, r.readResult(err)
 }
 
-func (r *baseStreamReader) close() {
+// Err returns the terminal error reported by the stream trailer, if any.
+// Check it after ReadAll to detect an interruption reported by the sender.
+func (r *baseStreamReader) Err() error {
 	if !r.closed.Load() {
-		r.closed.Store(true)
+		return nil
+	}
+	return r.terminalErr
+}
 
-		r.lock.Lock()
+func (r *baseStreamReader) close(err error) {
+	r.lock.Lock()
+	defer r.lock.Unlock()
+	if !r.closed.Load() {
+		r.terminalErr = err
+		r.closed.Store(true)
 		r.cond.Broadcast()
-		r.lock.Unlock()
 	}
 }
 
@@ -494,7 +509,7 @@ func NewTextStreamReader(info TextStreamInfo, totalChunkCount *uint64) *TextStre
 }
 
 // ReadRune reads and returns the next UTF-8-encoded Unicode code point from the buffer.
-// If no bytes are available, it will wait for a write to the stream or return io.EOF if the stream is closed.
+// If no bytes are available, it waits for data or returns the terminal result.
 // If the bytes are an erroneous UTF-8 encoding, it consumes one byte and returns U+FFFD, 1.
 func (r *TextStreamReader) ReadRune() (rune, int, error) {
 	r.lock.Lock()
@@ -504,7 +519,7 @@ func (r *TextStreamReader) ReadRune() (rune, int, error) {
 
 	n, size, err := r.readBuffer.ReadRune()
 	r.maybeCallOnProgress(size)
-	return n, size, r.handleEOFBeforeStreamClosed(err)
+	return n, size, r.readResult(err)
 }
 
 // ReadString reads until the first occurrence of delim in the input, returning a string containing the data up to and including the delimiter.
@@ -518,11 +533,11 @@ func (r *TextStreamReader) ReadString(delim byte) (string, error) {
 
 	n, err := r.readBuffer.ReadString(delim)
 	r.maybeCallOnProgress(len(n))
-	return n, r.handleEOFBeforeStreamClosed(err)
+	return n, r.readResult(err)
 }
 
 // ReadAll reads all the data from the stream and returns it as a string.
-// This will block until the stream is closed.
+// It blocks until the stream closes. Use Err to check for an interrupted transfer.
 func (r *TextStreamReader) ReadAll() string {
 	r.lock.Lock()
 	defer r.lock.Unlock()
@@ -550,7 +565,7 @@ func NewByteStreamReader(info ByteStreamInfo, totalChunkCount *uint64) *ByteStre
 }
 
 // ReadAll reads all the data from the stream and returns it as a byte slice.
-// This will block until the stream is closed.
+// It blocks until the stream closes. Use Err to check for an interrupted transfer.
 func (r *ByteStreamReader) ReadAll() []byte {
 	r.lock.Lock()
 	defer r.lock.Unlock()
