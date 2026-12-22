@@ -87,7 +87,8 @@ jobs:
           version: latest
           args: test
         env:
-          TestFlags: "-v"
+          # Prevent go-deadlock from reusing timers across testing/synctest bubbles.
+          TestFlags: "-v -tags=deadlock_synctest"
 
       # Only main writes. Pull requests read main's entry, which keeps ~1 GB
       # per PR run out of the repo's 10 GB cache budget.
