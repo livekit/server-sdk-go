@@ -798,6 +798,7 @@ func (r *Room) addRemoteParticipantEvents(pi *livekit.ParticipantInfo, updateExi
 		rp.connectDone = make(chan struct{})
 		rp.tracksReady = make(chan struct{})
 		if len(pi.DataTracks) != 0 {
+			rp.initialDataDone = make(chan struct{})
 			rp.initialDataTracks = make(map[livekit.TrackID]bool, len(pi.DataTracks))
 			for _, info := range pi.DataTracks {
 				rp.initialDataTracks[livekit.TrackID(info.GetSid())] = true
@@ -1475,18 +1476,13 @@ const trackSetupWait = 50 * time.Millisecond
 func (r *Room) reportParticipantConnected(rp *RemoteParticipant) {
 	started := make(chan struct{})
 	go func() {
-		releaseTracks := func() {
-			close(rp.tracksReady)
-			if len(rp.initialDataTracks) != 0 {
-				r.queueParticipantEvents(rp.Identity(), func() { r.flushInitialData(rp) })
-			}
-		}
+		releaseTracks := func() { r.releaseParticipantTracks(rp) }
 		timer := time.AfterFunc(trackSetupWait, releaseTracks)
 		defer func() {
+			close(rp.connectDone)
 			if timer.Stop() {
 				releaseTracks()
 			}
-			close(rp.connectDone)
 		}()
 		if r.closed() {
 			close(started)
@@ -1498,39 +1494,62 @@ func (r *Room) reportParticipantConnected(rp *RemoteParticipant) {
 	<-started
 }
 
-// The join's data publications follow connect, including tracks carried
-// over to a new SID. Keep their ordered backlog off the update path.
-// Only the identity queue touches pendingData or flushes it.
-func (r *Room) queueDataTrackEvent(identity string, sid livekit.TrackID, publisher *RemoteParticipant, run func()) {
-	current := r.GetParticipantByIdentity(identity)
-	r.queueParticipantEvents(identity, func() {
-		// Keep the initial publications, their removals and any old
-		// publisher's removal together. New tracks can arrive during connect.
-		if current != nil && len(current.initialDataTracks) != 0 &&
-			(publisher != current || current.initialDataTracks[sid]) {
-			select {
-			case <-current.tracksReady:
-				r.flushInitialData(current)
-			default:
-				current.pendingData = append(current.pendingData, run)
-				return
-			}
-		}
-		if !r.closed() {
-			run()
-		}
-	})
-}
-
-func (r *Room) flushInitialData(rp *RemoteParticipant) {
+// A later callback on the identity queue may itself be waiting for connect.
+// Release deferred announcements here, off that queue. The connect handler
+// and the setup timer arrange for exactly one of them to call this.
+func (r *Room) releaseParticipantTracks(rp *RemoteParticipant) {
+	if rp.initialDataDone == nil {
+		close(rp.tracksReady)
+		return
+	}
+	r.eventsLock.Lock()
+	close(rp.tracksReady)
 	pending := rp.pendingData
 	rp.pendingData = nil
+	r.eventsLock.Unlock()
+
+	defer close(rp.initialDataDone)
 	for _, run := range pending {
 		if r.closed() {
 			return
 		}
 		run()
 	}
+}
+
+// The join's data publications follow connect, including tracks carried
+// over to a new SID. Keep their ordered backlog off the update path.
+func (r *Room) queueDataTrackEvent(identity string, sid livekit.TrackID, publisher *RemoteParticipant, run func()) {
+	current := r.GetParticipantByIdentity(identity)
+	r.queueParticipantEvents(identity, func() {
+		if current != nil && current.initialDataDone != nil {
+			// Append under the same lock that transfers the backlog at setup.
+			// New tracks can still arrive during setup. Once setup ends, no
+			// data event can overtake the deferred publications or removals.
+			r.eventsLock.Lock()
+			select {
+			case <-current.tracksReady:
+				r.eventsLock.Unlock()
+				select {
+				case <-current.initialDataDone:
+				case <-r.eventsDone:
+					return
+				}
+			default:
+				deferEvent := publisher != current || current.initialDataTracks[sid]
+				if deferEvent {
+					current.pendingData = append(current.pendingData, run)
+				}
+				r.eventsLock.Unlock()
+				if deferEvent {
+					return
+				}
+			}
+		}
+		if !r.closed() {
+			run()
+		}
+	})
 }
 
 // deferredTrackEvent takes the participant's deferred track subscriptions and returns an event
@@ -1703,6 +1722,11 @@ func (r *Room) removeParticipant(rp *RemoteParticipant, reason livekit.Disconnec
 	delete(r.remoteParticipants, livekit.ParticipantIdentity(rp.Identity()))
 	delete(r.sidToIdentity, livekit.ParticipantID(rp.SID()))
 	delete(r.sidDefers, livekit.ParticipantID(rp.SID()))
+	if i := slices.Index(r.activeSpeakers, Participant(rp)); i >= 0 {
+		// Previously returned speaker snapshots may still be in use.
+		r.activeSpeakers = slices.Delete(slices.Clone(r.activeSpeakers), i, i+1)
+		go r.callback.OnActiveSpeakersChanged(r.activeSpeakers)
+	}
 	r.lock.Unlock()
 
 	unsubscribed := rp.unpublishAllTracks()
@@ -1712,17 +1736,12 @@ func (r *Room) removeParticipant(rp *RemoteParticipant, reason livekit.Disconnec
 	rp.info.DisconnectReason = reason
 	rp.lock.Unlock()
 	return append(unsubscribed, func() {
-		if rp.connectDone != nil {
-			select {
-			case <-rp.tracksReady:
-				// The queued flush may be behind this disconnect. Deliver
-				// pending tracks before joining a handler waiting for one.
-				r.flushInitialData(rp)
-			case <-r.eventsDone:
-				return
+		for _, done := range []<-chan struct{}{rp.connectDone, rp.initialDataDone} {
+			if done == nil {
+				continue
 			}
 			select {
-			case <-rp.connectDone:
+			case <-done:
 			case <-r.eventsDone:
 				return
 			}
@@ -1764,6 +1783,12 @@ func (r *Room) OnSpeakersChanged(speakerUpdates []*livekit.SpeakerInfo) {
 		return cmp.Compare(p2.AudioLevel(), p1.AudioLevel())
 	})
 	r.lock.Lock()
+	// A participant may have left or been replaced while its speaking
+	// callback ran. Do not put the old object back in the speaker list.
+	activeSpeakers = slices.DeleteFunc(activeSpeakers, func(p Participant) bool {
+		rp, remote := p.(*RemoteParticipant)
+		return remote && r.remoteParticipants[livekit.ParticipantIdentity(rp.Identity())] != rp
+	})
 	r.activeSpeakers = activeSpeakers
 	r.lock.Unlock()
 	go r.callback.OnActiveSpeakersChanged(activeSpeakers)

@@ -586,8 +586,7 @@ func TestADeferredSubscriptionIsReportedAfterThePublish(t *testing.T) {
 func TestAnUnpublishAfterAFullReconnectReportsTheCurrentParticipant(t *testing.T) {
 	ownCallback := make(chan *RemoteParticipant, 2)
 	roomCallback := make(chan *RemoteParticipant, 2)
-	var room *Room
-	room = NewRoom(&RoomCallback{
+	room := NewRoom(&RoomCallback{
 		OnParticipantConnected: func(rp *RemoteParticipant) {
 			rp.Callback.OnDataTrackUnpublished = func(*datatrack.RemoteTrack, *RemoteParticipant) { ownCallback <- rp }
 		},

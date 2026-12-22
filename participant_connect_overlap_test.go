@@ -1,6 +1,7 @@
 package lksdk
 
 import (
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -118,5 +119,67 @@ func TestMediaSubscriptionUnblocksConnect(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 		synctest.Wait()
 		requireClosed(t, connected, "connect waiting for a media subscription")
+	})
+}
+
+// A later metadata callback can be waiting for connect, which in turn is
+// waiting for the initial publication. Releasing setup must break the cycle.
+func TestInitialDataTrackUnblocksConnectDuringMetadata(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		published, connected := make(chan struct{}), make(chan struct{})
+		release, cancel := make(chan struct{}), make(chan struct{})
+		defer close(cancel)
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		events := make(chan string, 6)
+		r := &eventRoom{Room: NewRoom(&RoomCallback{
+			OnParticipantConnected: func(p *RemoteParticipant) {
+				if p.SID() == "PA" {
+					select {
+					case <-published:
+						close(connected)
+					case <-cancel:
+						return
+					}
+				}
+				events <- "connect " + p.SID()
+			},
+			OnParticipantDisconnected: func(p *RemoteParticipant) { events <- "disconnect " + p.SID() },
+			ParticipantCallback: ParticipantCallback{
+				OnMetadataChanged: func(string, Participant) {
+					events <- "metadata"
+					select {
+					case <-connected:
+					case <-cancel:
+					}
+				},
+				OnDataTrackPublished: func(*datatrack.RemoteTrack, *RemoteParticipant) {
+					close(published)
+					<-release
+					events <- "published"
+				},
+				OnDataTrackUnpublished: func(*datatrack.RemoteTrack, *RemoteParticipant) { events <- "unpublished" },
+			},
+		})}
+		defer r.engine.Close()
+		dt := &livekit.DataTrackInfo{Sid: "DTR_1", PubHandle: 1, Name: "d"}
+		r.update(active("PA", 1000, dt))
+		synctest.Wait()
+		r.update(withMedia(active("PA", 1000), "updated"))
+		r.update(active("PB", 2000))
+		synctest.Wait()
+		require.Len(t, events, 1)
+		require.Equal(t, "metadata", <-events)
+		time.Sleep(trackSetupWait)
+		synctest.Wait()
+		require.Len(t, events, 1, "connect is still waiting for the initial track")
+		require.Equal(t, "connect PA", <-events)
+		unblock()
+		synctest.Wait()
+		require.Len(t, events, 4)
+		require.Equal(t, "published", <-events)
+		require.Equal(t, "unpublished", <-events)
+		require.Equal(t, "disconnect PA", <-events)
+		require.Equal(t, "connect PB", <-events)
 	})
 }

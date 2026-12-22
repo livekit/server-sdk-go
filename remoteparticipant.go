@@ -26,9 +26,9 @@ import (
 
 type RemoteParticipant struct {
 	baseParticipant
-	pliWriter  PLIWriter
-	engine     *RTCEngine
-	roomClosed func() bool
+	pliWriter PLIWriter
+	engine    *RTCEngine
+	room      *Room
 
 	// subMu makes applying a subscribed track and removing its publication happen one after the
 	// other. It guards subscribing, which holds, for each publication whose OnTrackSubscribed
@@ -46,7 +46,8 @@ type RemoteParticipant struct {
 	connectDone       chan struct{} // handler returned
 	tracksReady       chan struct{} // handler returned or setup time elapsed
 	initialDataTracks map[livekit.TrackID]bool
-	pendingData       []func() // accessed only on the identity queue
+	pendingData       []func()      // guarded by room.eventsLock until tracksReady closes
+	initialDataDone   chan struct{} // deferred callbacks returned
 
 	// unpublished holds when each recently removed publication was removed, for a track that
 	// arrived before its publication and waits for it (Room.waitPublication). Guarded by subMu.
@@ -79,7 +80,7 @@ func newRemoteParticipant(pi *livekit.ParticipantInfo, room *Room, pliWriter PLI
 	p := &RemoteParticipant{
 		baseParticipant: *newBaseParticipant(room.callback, log.WithValues("isLocal", false)),
 		engine:          room.engine,
-		roomClosed:      room.closed,
+		room:            room,
 		pliWriter:       pliWriter,
 		started:         make(chan struct{}),
 	}
@@ -161,7 +162,7 @@ func (p *RemoteParticipant) addSubscribedMediaTrack(
 ) {
 	p.subMu.Lock()
 	pub := p.getPublication(trackSID)
-	if pub == nil || p.roomClosed() {
+	if pub == nil || p.room.closed() {
 		// The publication may have gone away or the room disconnected while we waited for subMu.
 		p.subMu.Unlock()
 		return
@@ -191,11 +192,11 @@ func (p *RemoteParticipant) addSubscribedMediaTrack(
 	// Logging and the participant handler can both block. Check again at
 	// each dispatch so disconnect can drop the remaining callbacks without
 	// waiting for a handler that's already running.
-	if p.roomClosed() {
+	if p.room.closed() {
 		return
 	}
 	p.Callback.OnTrackSubscribed(track, pub, p)
-	if !p.roomClosed() {
+	if !p.room.closed() {
 		p.roomCallback.OnTrackSubscribed(track, pub, p)
 	}
 }
@@ -239,12 +240,7 @@ func (p *RemoteParticipant) removePublication(sid string, sendUnpublish bool, wa
 
 	var events []func()
 	if track := pub.TrackRemote(); track != nil {
-		subscribing := p.subscribing[pub]
-		events = append(events, func() {
-			p.waitSubscribed(subscribing, sid, wait)
-			p.Callback.OnTrackUnsubscribed(track, pub, p)
-			p.roomCallback.OnTrackUnsubscribed(track, pub, p)
-		})
+		events = append(events, p.unsubscribeEvent(track, pub, wait))
 	}
 	if sendUnpublish {
 		events = append(events, func() {
@@ -267,17 +263,9 @@ func (p *RemoteParticipant) unpublishAllTracks() []func() {
 	var events []func()
 	wait := &unsubscribedDeadline{}
 	p.tracks.Range(func(_, value interface{}) bool {
-		pub := value.(TrackPublication)
-		if remoteTrack, ok := pub.Track().(*webrtc.TrackRemote); ok {
-			if pub.Track() != nil {
-				remotePub := pub.(*RemoteTrackPublication)
-				subscribing := p.subscribing[remotePub]
-				events = append(events, func() {
-					p.waitSubscribed(subscribing, remotePub.SID(), wait)
-					p.Callback.OnTrackUnsubscribed(remoteTrack, remotePub, p)
-					p.roomCallback.OnTrackUnsubscribed(remoteTrack, remotePub, p)
-				})
-			}
+		pub := value.(*RemoteTrackPublication)
+		if track := pub.TrackRemote(); track != nil {
+			events = append(events, p.unsubscribeEvent(track, pub, wait))
 		}
 		return true
 	})
@@ -285,6 +273,22 @@ func (p *RemoteParticipant) unpublishAllTracks() []func() {
 	p.audioTracks.Clear()
 	p.videoTracks.Clear()
 	return events
+}
+
+// Capture the in-flight subscription under subMu. A disconnect while
+// waiting or inside the participant handler cancels the remaining dispatch.
+func (p *RemoteParticipant) unsubscribeEvent(track *webrtc.TrackRemote, pub *RemoteTrackPublication, wait *unsubscribedDeadline) func() {
+	subscribing := p.subscribing[pub]
+	return func() {
+		p.waitSubscribed(subscribing, pub.SID(), wait)
+		if p.room.closed() {
+			return
+		}
+		p.Callback.OnTrackUnsubscribed(track, pub, p)
+		if !p.room.closed() {
+			p.roomCallback.OnTrackUnsubscribed(track, pub, p)
+		}
+	}
 }
 
 // unsubscribedDeadline is one removal's bound on its unsubscribes' waits: a participant leaving,
@@ -316,6 +320,7 @@ func (p *RemoteParticipant) waitSubscribed(subscribing <-chan struct{}, trackSID
 	defer timer.Stop()
 	select {
 	case <-subscribing:
+	case <-p.room.eventsDone:
 	case <-timer.C:
 		p.engine.log.Warnw(
 			"track subscribed callback still running, reporting it unsubscribed", nil,

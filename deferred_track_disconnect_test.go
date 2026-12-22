@@ -3,6 +3,7 @@ package lksdk
 import (
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pion/webrtc/v5"
@@ -61,4 +62,69 @@ func TestDeferredSubscriptionStopsAtDisconnect(t *testing.T) {
 			require.Equal(t, want, rec.names())
 		})
 	}
+}
+
+func TestUnsubscribeStopsAtDisconnect(t *testing.T) {
+	for _, removal := range []string{"unpublish", "leave"} {
+		for _, pause := range []string{"subscribed", "participant unsubscribe"} {
+			t.Run(removal+"/"+pause, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					checkUnsubscribeAtDisconnect(t, removal, pause)
+				})
+			})
+		}
+	}
+}
+
+func checkUnsubscribeAtDisconnect(t *testing.T, removal, pause string) {
+	release := make(chan struct{})
+	events := make(chan string, 3)
+	r := &eventRoom{Room: NewRoom(&RoomCallback{
+		OnParticipantConnected: func(p *RemoteParticipant) {
+			p.Callback.OnTrackUnsubscribed = func(*webrtc.TrackRemote, *RemoteTrackPublication, *RemoteParticipant) {
+				events <- "participant unsubscribe"
+				if pause == "participant unsubscribe" {
+					<-release
+				}
+			}
+		},
+		ParticipantCallback: ParticipantCallback{
+			OnTrackSubscribed: func(*webrtc.TrackRemote, *RemoteTrackPublication, *RemoteParticipant) {
+				events <- "subscribed"
+				if pause == "subscribed" {
+					<-release
+				}
+			},
+			OnTrackUnsubscribed: func(*webrtc.TrackRemote, *RemoteTrackPublication, *RemoteParticipant) {
+				events <- "room unsubscribe"
+			},
+		},
+	})}
+	r.update(withMedia(active("PA", 1000), "", audioTrack("TR", false)))
+	deliverMediaTrack(r.Room, "PA", "TR")
+	synctest.Wait()
+	if removal == "leave" {
+		r.update(gone("PA"))
+	} else {
+		r.update(active("PA", 1000))
+	}
+	synctest.Wait()
+	r.Disconnect()
+	synctest.Wait()
+	waiting := len(r.participantEvents)
+	close(release)
+	synctest.Wait()
+	if pause == "subscribed" {
+		require.Zero(t, waiting, "disconnect should cancel the wait for the subscribed callback")
+	}
+	close(events)
+	var got []string
+	for event := range events {
+		got = append(got, event)
+	}
+	want := []string{"subscribed"}
+	if pause == "participant unsubscribe" {
+		want = append(want, pause)
+	}
+	require.Equal(t, want, got)
 }

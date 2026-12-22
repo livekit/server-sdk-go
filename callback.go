@@ -37,9 +37,14 @@ type ParticipantAttributesChangedFunc func(changed map[string]string, p Particip
 // reported just before its OnParticipantConnected. That handler runs on its own
 // goroutine and may overlap subsequent updates. Avoid changing callback fields concurrently
 // with delivery. Initial data track announcements and media subscriptions give
-// OnParticipantConnected up to 50 ms for setup, then may overlap it. OnParticipantDisconnected
-// waits for OnParticipantConnected to return, as does the next participant under the
-// same identity. Queued callbacks still waiting when the room disconnects are dropped.
+// OnParticipantConnected up to 50 ms for setup, then may overlap it. Initial data track
+// announcements deferred during setup can also overlap subsequent participant updates.
+// OnParticipantDisconnected waits for connect and those announcements to return,
+// as does the next participant under the same identity. Queued callbacks still
+// waiting when the room disconnects are dropped.
+//
+// OnDataTrackPublished can announce the same RemoteTrack with a new SID when
+// its publisher rejoins. Existing subscriptions continue to receive frames.
 //
 // OnTrackSubscribed runs on a goroutine of its own once the callbacks queued before the track
 // arrived, or before its publication did if the track came first, have run, so after the track's
