@@ -29,12 +29,17 @@ type callbackGate struct {
 	// for that key queue here instead of blocking the caller or other keys.
 	running map[any][]func()
 
+	// A publication is present from the time its publish callback queues
+	// until it returns. Only readers of that publication need to wait.
+	publishing map[*RemoteTrackPublication][]func()
+
 	patience time.Duration // replayPatience if zero
 }
 
 type gatedCallback struct {
-	key any // nil only for independent calls
-	run func()
+	key                any // nil only for independent calls
+	run                func()
+	publish, subscribe *RemoteTrackPublication
 }
 
 const (
@@ -67,7 +72,14 @@ func (g *callbackGate) wrapFuncs(v reflect.Value) {
 			orig := reflect.ValueOf(f.Interface()) // the function itself, not the field Set replaces
 			name := v.Type().Field(i).Name
 			f.Set(reflect.MakeFunc(f.Type(), func(args []reflect.Value) []reflect.Value {
-				g.callFor(callbackKey(name, args), func() { orig.Call(args) })
+				c := gatedCallback{key: callbackKey(name, args), run: func() { orig.Call(args) }}
+				switch name {
+				case "OnTrackPublished":
+					c.publish = args[0].Interface().(*RemoteTrackPublication)
+				case "OnTrackSubscribed":
+					c.subscribe = args[1].Interface().(*RemoteTrackPublication)
+				}
+				g.call(c)
 				return nil
 			}))
 		}
@@ -136,30 +148,63 @@ func (g *callbackGate) newRoom(cb *RoomCallback) *Room {
 	if cb != nil && cb.OnTrackSubscribed != nil {
 		handler := cb.OnTrackSubscribed
 		r.signalTrackSubscribed = func(track *webrtc.TrackRemote, pub *RemoteTrackPublication, rp *RemoteParticipant) {
-			g.callFor(signalKey{}, func() { handler(track, pub, rp) })
+			g.call(gatedCallback{key: signalKey{}, run: func() { handler(track, pub, rp) }})
 		}
 	}
 	return r
 }
 
-func (g *callbackGate) callFor(key any, f func()) {
+func (g *callbackGate) call(c gatedCallback) {
 	g.mu.Lock()
+	if c.publish != nil {
+		_, queued := g.running[c.key]
+		if g.state == gateHolding || g.state == gateReplaying || queued {
+			c.run = g.trackPublishLocked(c.publish, c.run)
+		}
+	}
 	switch g.state {
 	case gateHolding, gateReplaying:
-		g.held = append(g.held, gatedCallback{key, f})
+		g.held = append(g.held, c)
 	case gateOpen:
-		if !g.queueBehindLocked(key, f) {
+		if !g.queueBehindLocked(c) {
 			g.mu.Unlock()
-			f()
+			c.run()
 			return
 		}
 	}
 	g.mu.Unlock()
 }
 
-func (g *callbackGate) queueBehindLocked(key any, f func()) bool {
-	if queue, ok := g.running[key]; ok {
-		g.running[key] = append(queue, f)
+// Track only queued publishes. Live calls with no backlog stay synchronous.
+// Wake waiting Pion readers outside the signal FIFO so a read until EOF
+// cannot stall later updates.
+func (g *callbackGate) trackPublishLocked(pub *RemoteTrackPublication, publish func()) func() {
+	if g.publishing == nil {
+		g.publishing = make(map[*RemoteTrackPublication][]func())
+	}
+	g.publishing[pub] = nil
+	return func() {
+		publish()
+		g.mu.Lock()
+		readers := g.publishing[pub]
+		delete(g.publishing, pub)
+		if len(g.publishing) == 0 {
+			g.publishing = nil
+		}
+		g.mu.Unlock()
+		for _, read := range readers {
+			go read()
+		}
+	}
+}
+
+func (g *callbackGate) queueBehindLocked(c gatedCallback) bool {
+	if readers, ok := g.publishing[c.subscribe]; ok {
+		g.publishing[c.subscribe] = append(readers, c.run)
+		return true
+	}
+	if queue, ok := g.running[c.key]; ok {
+		g.running[c.key] = append(queue, c.run)
 		return true
 	}
 	return false
@@ -227,7 +272,7 @@ func (g *callbackGate) release() {
 	}
 	g.state = gateOpen
 	for _, c := range g.held {
-		if g.queueBehindLocked(c.key, c.run) {
+		if g.queueBehindLocked(c) {
 			continue
 		}
 		if c.key != nil {
@@ -266,6 +311,7 @@ func (g *callbackGate) run(c gatedCallback) {
 func (g *callbackGate) drop() {
 	g.mu.Lock()
 	g.state = gateDropped
+	g.publishing = nil
 	g.held = nil
 	g.running = nil
 	g.mu.Unlock()

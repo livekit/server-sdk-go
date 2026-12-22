@@ -29,7 +29,12 @@ func TestCallbackGatePreservesSignalOrderAcrossRelease(t *testing.T) {
 		cb.OnConnectionQualityChanged = func(u *livekit.ConnectionQualityInfo, _ Participant) { events <- "quality " + u.ParticipantSid }
 		cb.OnIsSpeakingChanged = func(Participant) { events <- "speaking" }
 		cb.OnTrackPublished = func(pub *RemoteTrackPublication, _ *RemoteParticipant) { events <- "publish " + pub.SID() }
+		readerB := make(chan struct{}, 1)
 		cb.OnTrackSubscribed = func(_ *webrtc.TrackRemote, pub *RemoteTrackPublication, _ *RemoteParticipant) {
+			if pub.SID() == "TR_B" {
+				readerB <- struct{}{}
+				return
+			}
 			events <- "subscribe " + pub.SID()
 		}
 		cb.OnTrackSubscriptionPermissionChanged = func(*RemoteTrackPublication, bool, *RemoteParticipant) { events <- "permission" }
@@ -38,6 +43,9 @@ func TestCallbackGatePreservesSignalOrderAcrossRelease(t *testing.T) {
 		cb.OnDisconnectedWithReason = func(DisconnectionReason) { events <- "reason" }
 		r := g.newRoom(cb)
 		defer r.engine.Close()
+		r.OnParticipantUpdate([]*livekit.ParticipantInfo{{
+			Sid: "PC", Identity: "c", Tracks: []*livekit.TrackInfo{{Sid: "TR_C"}},
+		}})
 		r.deferParticipantUpdate("PA", "TR_A", func(p *RemoteParticipant, subscribed trackSubscribedHandler) {
 			p.addSubscribedMediaTrack(&webrtc.TrackRemote{}, "TR_A", nil, subscribed)
 		})
@@ -56,17 +64,21 @@ func TestCallbackGatePreservesSignalOrderAcrossRelease(t *testing.T) {
 		r.OnSpeakersChanged([]*livekit.SpeakerInfo{{Sid: "PB", Active: true}})
 		r.OnSubscriptionPermissionUpdate(&livekit.SubscriptionPermissionUpdate{ParticipantSid: "PA", TrackSid: "TR_A"})
 		r.OnConnectionQuality([]*livekit.ConnectionQualityInfo{{ParticipantSid: "PB"}, {ParticipantSid: "PA"}})
-		// An ordinary Pion reader remains independent of the blocked signal stream.
+		// B's publication is queued behind metadata. C's already ran.
+		r.GetParticipantBySID("PC").addSubscribedMediaTrack(&webrtc.TrackRemote{}, "TR_C", nil, nil)
 		r.GetParticipantBySID("PB").addSubscribedMediaTrack(&webrtc.TrackRemote{}, "TR_B", nil, nil)
 		r.OnDisconnected(livekit.DisconnectReason_SERVER_SHUTDOWN)
 		synctest.Wait()
 		// Terminal notifications must reach a handler waiting for shutdown.
-		require.Len(t, events, 3)
-		require.Equal(t, "subscribe TR_B", <-events)
+		require.Empty(t, readerB, "reader overtook its queued publication")
+		require.Len(t, events, 4)
+		require.Equal(t, "publish TR_C", <-events)
+		require.Equal(t, "subscribe TR_C", <-events)
 		require.Equal(t, "disconnect", <-events)
 		require.Equal(t, "reason", <-events)
 		finish()
 		synctest.Wait()
+		require.Len(t, readerB, 1, "reader still waiting after publication")
 		close(events)
 		var got []string
 		for event := range events {
@@ -160,4 +172,67 @@ func TestCallbackGateReleasesHeldDisconnectPairInOrder(t *testing.T) {
 			t.Fatal("missing disconnect reason")
 		}
 	})
+}
+
+// Ordinary Pion readers can arrive before, during or after replay. They must
+// wait for their own publish callback. Once started, a reader can run until
+// EOF without holding up signals.
+func TestCallbackGateReaderWaitsForItsPublication(t *testing.T) {
+	for _, when := range []string{"held", "replaying", "open"} {
+		t.Run(when, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				g := &callbackGate{}
+				unblockPublish, unblockReader := make(chan struct{}), make(chan struct{})
+				finishPublish := sync.OnceFunc(func() { close(unblockPublish) })
+				defer finishPublish()
+				defer close(unblockReader)
+				events := make(chan string, 3)
+				cb := NewRoomCallback()
+				cb.OnTrackPublished = func(*RemoteTrackPublication, *RemoteParticipant) {
+					events <- "publishing"
+					<-unblockPublish
+					events <- "published"
+				}
+				cb.OnTrackSubscribed = func(*webrtc.TrackRemote, *RemoteTrackPublication, *RemoteParticipant) {
+					events <- "subscribed"
+					<-unblockReader
+				}
+				quality := make(chan struct{}, 1)
+				cb.OnConnectionQualityChanged = func(*livekit.ConnectionQualityInfo, Participant) { quality <- struct{}{} }
+				r := g.newRoom(cb)
+				defer r.engine.Close()
+				r.OnParticipantUpdate([]*livekit.ParticipantInfo{{
+					Sid: "PA", Identity: "a", Tracks: []*livekit.TrackInfo{{Sid: "TR_A"}},
+				}})
+				subscribe := func() {
+					r.GetParticipantBySID("PA").addSubscribedMediaTrack(&webrtc.TrackRemote{}, "TR_A", nil, nil)
+				}
+				if when == "held" {
+					subscribe()
+				}
+				openGateWithoutWaiting(t, g)
+				if when == "replaying" {
+					subscribe()
+				}
+				time.Sleep(2 * replayPatience)
+				synctest.Wait()
+				if when == "open" {
+					go subscribe()
+					synctest.Wait()
+				}
+				r.OnConnectionQuality([]*livekit.ConnectionQualityInfo{{ParticipantSid: "PA"}})
+				synctest.Wait()
+				require.Empty(t, quality)
+				require.Len(t, events, 1)
+				require.Equal(t, "publishing", <-events)
+				finishPublish()
+				synctest.Wait()
+				require.Len(t, events, 2)
+				require.Equal(t, "published", <-events)
+				require.Equal(t, "subscribed", <-events)
+				require.Len(t, quality, 1, "reader blocked the next signal")
+				require.Empty(t, g.running)
+			})
+		})
+	}
 }

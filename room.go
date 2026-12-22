@@ -418,7 +418,8 @@ func NewRoom(callback *RoomCallback) *Room {
 // and may start before ConnectToRoom returns. After a short wait shared by the
 // entire replay, independent callbacks may overlap. Inline signal
 // callbacks retain their order across participants and tracks. A slow signal
-// handler delays later signal updates. Data packets have their own order.
+// handler delays later signal updates. A track reader waits for its queued
+// OnTrackPublished callback to return. Data packets have their own order.
 // After the replay budget expires, OnDisconnected and OnDisconnectedWithReason
 // may overtake pending updates, in that order.
 func ConnectToRoom(url string, info ConnectInfo, callback *RoomCallback, opts ...ConnectOption) (*Room, error) {
