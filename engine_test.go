@@ -1,11 +1,13 @@
 package lksdk
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/livekit/protocol/livekit"
+	"github.com/livekit/server-sdk-go/v2/signalling"
 )
 
 func TestFilterTURNServers(t *testing.T) {
@@ -101,4 +103,14 @@ func TestFilterTURNServers(t *testing.T) {
 			require.Equal(t, tc.expected, result)
 		})
 	}
+}
+
+func TestPublisherDataChannelThresholds(t *testing.T) {
+	e := NewRTCEngine(false, nil, func() string { return "" }, nil)
+	defer e.Close()
+	e.setIncomingRequestParams(context.Background(), "", "", &signalling.ConnectParams{}, true, nil)
+	require.NoError(t, e.configure(nil, nil, nil))
+
+	require.EqualValues(t, 2*1024, e.GetDataChannel(livekit.DataPacket_RELIABLE).BufferedAmountLowThreshold())
+	require.Zero(t, e.GetDataChannel(livekit.DataPacket_LOSSY).BufferedAmountLowThreshold())
 }
