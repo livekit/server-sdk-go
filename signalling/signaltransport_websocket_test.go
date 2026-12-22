@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,6 +36,10 @@ type recordingSignalHandler struct{}
 
 func (recordingSignalHandler) SetLogger(logger.Logger)           {}
 func (recordingSignalHandler) HandleMessage(proto.Message) error { return nil }
+
+type nopTransportHandler struct{}
+
+func (nopTransportHandler) OnTransportClose() {}
 
 // slowCloseHandler records closes only after a delay, so a close reported after
 // Close() returned is not counted yet when the test checks.
@@ -94,4 +99,36 @@ func TestCloseIsReportedBeforeCloseReturns(t *testing.T) {
 
 	transport.Close()
 	require.Equal(t, int32(1), handler.closes.Load(), "the close was reported after Close() returned")
+}
+
+// A disconnect may run Close() while a join or resume is starting the reader.
+// Start() and Close() must agree on readerClosedCh: Close() must never miss
+// the reader it is supposed to drain.
+func TestStartCloseConcurrent(t *testing.T) {
+	url := startJoinServer(t)
+	log := logger.GetLogger()
+	transport := NewSignalTransportWebSocket(SignalTransportWebSocketParams{
+		Logger:                 log,
+		Signalling:             NewSignalling(SignallingParams{Logger: log}),
+		SignalHandler:          recordingSignalHandler{},
+		SignalTransportHandler: nopTransportHandler{},
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, transport.Join(ctx, url, "token", ConnectParams{}, nil, webrtc.SessionDescription{}))
+
+	for i := 0; i < 200; i++ {
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			transport.Start()
+		}()
+		go func() {
+			defer wg.Done()
+			transport.Close()
+		}()
+		wg.Wait()
+	}
 }

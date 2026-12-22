@@ -66,11 +66,16 @@ func (s *signalTransportWebSocket) SetLogger(l logger.Logger) {
 }
 
 func (s *signalTransportWebSocket) Start() {
+	s.lock.Lock()
 	if s.isStarted.Swap(true) {
+		s.lock.Unlock()
 		return
 	}
 	s.readerClosedCh = make(chan struct{})
-	go s.readWorker(s.readerClosedCh)
+	readerClosedCh := s.readerClosedCh
+	s.lock.Unlock()
+
+	go s.readWorker(readerClosedCh)
 }
 
 func (s *signalTransportWebSocket) IsStarted() bool {
@@ -78,8 +83,11 @@ func (s *signalTransportWebSocket) IsStarted() bool {
 }
 
 func (s *signalTransportWebSocket) Close() {
-	isStarted := s.IsStarted()
+	s.lock.Lock()
+	isStarted := s.isStarted.Load()
 	readerClosedCh := s.readerClosedCh
+	s.lock.Unlock()
+
 	conn := s.websocketConn()
 	if conn != nil {
 		_ = conn.Close()
