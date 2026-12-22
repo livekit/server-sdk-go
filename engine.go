@@ -1401,12 +1401,13 @@ func (e *RTCEngine) publishStreamChunk(chunk *livekit.DataStream_Chunk, destinat
 	return publishErr
 }
 
-func (e *RTCEngine) publishStreamTrailer(streamId string, destinationIdentities []string) error {
+func (e *RTCEngine) publishStreamTrailer(streamId string, destinationIdentities []string, reason string) error {
 	packet := &livekit.DataPacket{
 		DestinationIdentities: destinationIdentities,
 		Value: &livekit.DataPacket_StreamTrailer{
 			StreamTrailer: &livekit.DataStream_Trailer{
 				StreamId: streamId,
+				Reason:   reason,
 			},
 		},
 	}
