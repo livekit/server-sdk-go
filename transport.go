@@ -164,14 +164,8 @@ func (t *PCTransport) registerDefaultInterceptors(params PCTransportParams, i *i
 func NewPCTransport(params PCTransportParams) (*PCTransport, error) {
 	m := &webrtc.MediaEngine{}
 	if len(params.Codecs) > 0 {
-		for _, codec := range params.Codecs {
-			codecType := webrtc.RTPCodecTypeAudio
-			if strings.HasPrefix(codec.MimeType, "video/") {
-				codecType = webrtc.RTPCodecTypeVideo
-			}
-			if err := m.RegisterCodec(codec, codecType); err != nil {
-				return nil, err
-			}
+		if err := registerCodecs(m, params.Codecs); err != nil {
+			return nil, err
 		}
 	} else if err := m.RegisterDefaultCodecs(); err != nil {
 		return nil, err
@@ -324,6 +318,72 @@ func (t *PCTransport) AddICECandidate(candidate webrtc.ICECandidateInit) error {
 	}
 
 	return t.pc.AddICECandidate(candidate)
+}
+
+// registerCodecs registers an explicit codec list the way RegisterDefaultCodecs
+// registers its own: a video codec given without RTCP feedback gets the default
+// video feedback, and each video codec is paired with an RTX codec, at the next
+// payload type, unless the list already has an RTX codec for it or that payload
+// type is taken.
+func registerCodecs(m *webrtc.MediaEngine, codecs []webrtc.RTPCodecParameters) error {
+	usedPayloadTypes := make(map[webrtc.PayloadType]bool, len(codecs))
+	hasRTX := make(map[string]bool)
+	for _, codec := range codecs {
+		usedPayloadTypes[codec.PayloadType] = true
+		if strings.EqualFold(codec.MimeType, webrtc.MimeTypeRTX) {
+			hasRTX[codec.SDPFmtpLine] = true
+		}
+	}
+
+	for _, codec := range codecs {
+		isVideo := strings.HasPrefix(strings.ToLower(codec.MimeType), "video/")
+		isMedia := isVideo &&
+			!strings.EqualFold(codec.MimeType, webrtc.MimeTypeRTX) &&
+			!strings.EqualFold(codec.MimeType, webrtc.MimeTypeFlexFEC03)
+
+		codecType := webrtc.RTPCodecTypeAudio
+		if isVideo {
+			codecType = webrtc.RTPCodecTypeVideo
+		}
+		if isMedia && len(codec.RTCPFeedback) == 0 {
+			codec.RTCPFeedback = defaultVideoRTCPFeedback()
+		}
+		if err := m.RegisterCodec(codec, codecType); err != nil {
+			return err
+		}
+
+		if !isMedia {
+			continue
+		}
+		apt := fmt.Sprintf("apt=%d", codec.PayloadType)
+		rtxPayloadType := codec.PayloadType + 1
+		if hasRTX[apt] || usedPayloadTypes[rtxPayloadType] {
+			continue
+		}
+		rtx := webrtc.RTPCodecParameters{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:    webrtc.MimeTypeRTX,
+				ClockRate:   90000,
+				SDPFmtpLine: apt,
+			},
+			PayloadType: rtxPayloadType,
+		}
+		if err := m.RegisterCodec(rtx, webrtc.RTPCodecTypeVideo); err != nil {
+			return err
+		}
+		usedPayloadTypes[rtxPayloadType] = true
+	}
+	return nil
+}
+
+// defaultVideoRTCPFeedback is the feedback RegisterDefaultCodecs gives video codecs.
+func defaultVideoRTCPFeedback() []webrtc.RTCPFeedback {
+	return []webrtc.RTCPFeedback{
+		{Type: webrtc.TypeRTCPFBGoogREMB},
+		{Type: webrtc.TypeRTCPFBCCM, Parameter: "fir"},
+		{Type: webrtc.TypeRTCPFBNACK},
+		{Type: webrtc.TypeRTCPFBNACK, Parameter: "pli"},
+	}
 }
 
 func (t *PCTransport) PeerConnection() *webrtc.PeerConnection {
