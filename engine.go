@@ -491,6 +491,8 @@ func (e *RTCEngine) createPublisherPCLocked(configuration webrtc.Configuration) 
 	if e.publisher, err = NewPCTransport(PCTransportParams{
 		Configuration:              configuration,
 		Codecs:                     connParams.Codecs,
+		RTXForCodecs:               connParams.RTXForCodecs,
+		DefaultVideoFeedback:       connParams.DefaultVideoFeedbackForCodecs,
 		RetransmitBufferSize:       connParams.RetransmitBufferSize,
 		Pacer:                      connParams.Pacer,
 		Interceptors:               connParams.Interceptors,
@@ -621,6 +623,8 @@ func (e *RTCEngine) createSubscriberPCLocked(configuration webrtc.Configuration)
 	if e.subscriber, err = NewPCTransport(PCTransportParams{
 		Configuration:              configuration,
 		Codecs:                     connParams.Codecs,
+		RTXForCodecs:               connParams.RTXForCodecs,
+		DefaultVideoFeedback:       connParams.DefaultVideoFeedbackForCodecs,
 		RetransmitBufferSize:       connParams.RetransmitBufferSize,
 		Interceptors:               connParams.Interceptors,
 		IncludeDefaultInterceptors: connParams.IncludeDefaultInterceptors,
