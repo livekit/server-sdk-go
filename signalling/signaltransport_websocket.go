@@ -50,6 +50,7 @@ type signalTransportWebSocket struct {
 
 	conn            atomic.Pointer[websocket.Conn]
 	lock            sync.Mutex
+	writeLock       sync.Mutex
 	isStarted       atomic.Bool
 	pendingResponse proto.Message // only for old servers which do not send ReconnectResponse
 	readerClosedCh  chan struct{}
@@ -179,8 +180,12 @@ func (s *signalTransportWebSocket) SendMessage(msg proto.Message) error {
 		return err
 	}
 
-	s.lock.Lock()
-	defer s.lock.Unlock()
+	// Serialize writes with their own lock, never s.lock: a write to a stalled
+	// peer blocks until the peer reads or the connection fails, and Close must
+	// stay able to close the connection (within a resume's deadline) to
+	// interrupt it. Close only needs s.lock for its brief state snapshot.
+	s.writeLock.Lock()
+	defer s.writeLock.Unlock()
 	return conn.WriteMessage(websocket.BinaryMessage, payload)
 }
 
