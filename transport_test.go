@@ -148,20 +148,29 @@ func TestNewPCTransportCodecsDefaultVideoFeedback(t *testing.T) {
 	}
 }
 
-func TestCodecsConnectOptions(t *testing.T) {
+func TestWithCodecsOptions(t *testing.T) {
 	codecs := []livekit.Codec{{Mime: webrtc.MimeTypeVP8}}
 
-	p := &connParams{ConnectParams: &signalling.ConnectParams{}}
-	WithCodecs(codecs)(p)
-	require.False(t, p.RTXForCodecs)
-	require.False(t, p.DefaultVideoFeedbackForCodecs)
+	tests := []struct {
+		name                 string
+		opts                 []CodecsOption
+		rtx, defaultFeedback bool
+	}{
+		{name: "no options"},
+		{name: "RTX", opts: []CodecsOption{CodecsWithRTX()}, rtx: true},
+		{name: "default video feedback", opts: []CodecsOption{CodecsWithDefaultVideoFeedback()}, defaultFeedback: true},
+		{name: "both", opts: []CodecsOption{CodecsWithRTX(), CodecsWithDefaultVideoFeedback()}, rtx: true, defaultFeedback: true},
+	}
 
-	WithRTXForCodecs()(p)
-	require.True(t, p.RTXForCodecs)
-	require.False(t, p.DefaultVideoFeedbackForCodecs)
-
-	WithDefaultVideoFeedbackForCodecs()(p)
-	require.True(t, p.DefaultVideoFeedbackForCodecs)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &connParams{ConnectParams: &signalling.ConnectParams{}}
+			WithCodecs(codecs, tc.opts...)(p)
+			require.Len(t, p.Codecs, 1)
+			require.Equal(t, tc.rtx, p.RTXForCodecs)
+			require.Equal(t, tc.defaultFeedback, p.DefaultVideoFeedbackForCodecs)
+		})
+	}
 }
 
 // videoOffer creates a transport with params and returns its offer for one video transceiver.
