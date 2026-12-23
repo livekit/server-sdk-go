@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/livekit/protocol/livekit"
@@ -746,26 +747,45 @@ func TestALeavingParticipantsTracksAreReportedUnsubscribedInOrder(t *testing.T) 
 func TestADeferredSubscriptionForATrackGoneSinceIsDropped(t *testing.T) {
 	for _, leave := range []bool{false, true} {
 		t.Run(fmt.Sprintf("leave=%v", leave), func(t *testing.T) {
-			t.Parallel()
-			r, _ := newMediaRoom(t)
-			requireClosed(t, deliverMediaTrack(r.Room, "PB", "TR_B"), "the deferred media track")
+			synctest.Test(t, func(t *testing.T) {
+				r, _ := newMediaRoom(t)
+				requireClosed(t, deliverMediaTrack(r.Room, "PB", "TR_B"), "the deferred media track")
 
-			release := r.hold("connect")
-			r.update(withMedia(active("PB", 1000), "", audioTrack("TR_B", false)))
-			want := []string{"published TR_B PB", "connect PB"}
-			if leave {
-				r.update(gone("PB"))
-				want = append(want, "disconnect PB")
-			} else {
-				pb := active("PB", 1000)
-				pb.Version = 1
-				r.update(pb)
-				want = append(want, "unpublished TR_B PB")
-			}
-			release()
-			r.requireEvents(t, want...)
-			time.Sleep(5500 * time.Millisecond) // a subscription waiting for its publication gives up after 5 s
-			require.Equal(t, want, r.get())
+				// Later updates can run during connect. Record its entry before blocking
+				// so the subscription stays deferred until the track is gone.
+				resume := make(chan struct{})
+				release := sync.OnceFunc(func() { close(resume) })
+				defer release()
+				connected := r.callback.OnParticipantConnected
+				r.callback.OnParticipantConnected = func(p *RemoteParticipant) {
+					connected(p)
+					<-resume
+				}
+				r.update(withMedia(active("PB", 1000), "", audioTrack("TR_B", false)))
+				synctest.Wait()
+				want := []string{"published TR_B PB", "connect PB"}
+				require.Equal(t, want, r.get())
+
+				if leave {
+					r.update(gone("PB"))
+				} else {
+					pb := active("PB", 1000)
+					pb.Version = 1
+					r.update(pb)
+					want = append(want, "unpublished TR_B PB")
+				}
+				synctest.Wait()
+				require.Equal(t, want, r.get())
+				release()
+				if leave {
+					want = append(want, "disconnect PB")
+				}
+				synctest.Wait()
+				require.Equal(t, want, r.get())
+				time.Sleep(publicationWait + time.Second)
+				synctest.Wait()
+				require.Equal(t, want, r.get())
+			})
 		})
 	}
 }
