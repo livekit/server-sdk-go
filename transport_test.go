@@ -78,6 +78,21 @@ func TestNewPCTransportCodecsRTX(t *testing.T) {
 			rtx:    map[uint8]string{120: "apt=96", 109: "apt=108"},
 		},
 		{
+			name:   "keeps RTX given by the caller with more parameters",
+			codecs: []webrtc.RTPCodecParameters{vp8, rtx(120, "apt=96;rtx-time=200")},
+			addRTX: true,
+			rtx:    map[uint8]string{120: "apt=96;rtx-time=200"},
+		},
+		{
+			name: "skips RTX after payload type 127",
+			codecs: []webrtc.RTPCodecParameters{vp8, {
+				RTPCodecCapability: h264.RTPCodecCapability,
+				PayloadType:        127,
+			}},
+			addRTX: true,
+			rtx:    map[uint8]string{97: "apt=96"},
+		},
+		{
 			name: "skips RTX when the next payload type is taken",
 			codecs: []webrtc.RTPCodecParameters{vp8, {
 				RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP9, ClockRate: 90000},
@@ -94,6 +109,18 @@ func TestNewPCTransportCodecsRTX(t *testing.T) {
 			require.Equal(t, tc.rtx, videoRTXCodecs(t, offer))
 		})
 	}
+}
+
+func TestWithCodecsRTXReplacesRTXWithoutPayloadType(t *testing.T) {
+	// WithCodecs gives video/rtx no payload type, so it cannot stand for VP8's RTX
+	p := &connParams{ConnectParams: &signalling.ConnectParams{}}
+	WithCodecs([]livekit.Codec{
+		{Mime: webrtc.MimeTypeVP8},
+		{Mime: webrtc.MimeTypeRTX, FmtpLine: "apt=96"},
+	}, CodecsWithRTX())(p)
+
+	offer := videoOffer(t, PCTransportParams{Codecs: p.Codecs, RTXForCodecs: p.RTXForCodecs})
+	require.Equal(t, map[uint8]string{97: "apt=96"}, videoRTXCodecs(t, offer))
 }
 
 func TestNewPCTransportCodecsDefaultVideoFeedback(t *testing.T) {

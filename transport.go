@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -327,21 +328,36 @@ func (t *PCTransport) AddICECandidate(candidate webrtc.ICECandidateInit) error {
 // registerCodecs registers an explicit codec list. With defaultVideoFeedback, a
 // video codec given without RTCP feedback gets the default video feedback. With
 // rtx, each video codec is paired with an RTX codec, at the next payload type,
-// unless the list already has an RTX codec for it or that payload type is taken.
+// unless the list already has an RTX codec for it or that payload type is taken
+// or out of range. An RTX codec without a payload type, as WithCodecs gives
+// one, cannot carry retransmissions: with rtx, it is dropped and replaced.
 func registerCodecs(m *webrtc.MediaEngine, codecs []webrtc.RTPCodecParameters, rtx, defaultVideoFeedback bool) error {
+	isRTX := func(codec webrtc.RTPCodecParameters) bool {
+		return strings.EqualFold(codec.MimeType, webrtc.MimeTypeRTX)
+	}
+
 	usedPayloadTypes := make(map[webrtc.PayloadType]bool, len(codecs))
-	hasRTX := make(map[string]bool)
+	hasRTX := make(map[webrtc.PayloadType]bool)
 	for _, codec := range codecs {
+		if isRTX(codec) && codec.PayloadType == 0 {
+			continue
+		}
 		usedPayloadTypes[codec.PayloadType] = true
-		if strings.EqualFold(codec.MimeType, webrtc.MimeTypeRTX) {
-			hasRTX[codec.SDPFmtpLine] = true
+		if isRTX(codec) {
+			if apt, ok := rtxAPT(codec.SDPFmtpLine); ok {
+				hasRTX[apt] = true
+			}
 		}
 	}
 
 	for _, codec := range codecs {
+		if rtx && isRTX(codec) && codec.PayloadType == 0 {
+			continue
+		}
+
 		isVideo := strings.HasPrefix(strings.ToLower(codec.MimeType), "video/")
 		isMedia := isVideo &&
-			!strings.EqualFold(codec.MimeType, webrtc.MimeTypeRTX) &&
+			!isRTX(codec) &&
 			!strings.EqualFold(codec.MimeType, webrtc.MimeTypeFlexFEC03)
 
 		codecType := webrtc.RTPCodecTypeAudio
@@ -358,16 +374,16 @@ func registerCodecs(m *webrtc.MediaEngine, codecs []webrtc.RTPCodecParameters, r
 		if !rtx || !isMedia {
 			continue
 		}
-		apt := fmt.Sprintf("apt=%d", codec.PayloadType)
+		// payload types are 7 bits: no room for RTX after 127
 		rtxPayloadType := codec.PayloadType + 1
-		if hasRTX[apt] || usedPayloadTypes[rtxPayloadType] {
+		if codec.PayloadType >= 127 || hasRTX[codec.PayloadType] || usedPayloadTypes[rtxPayloadType] {
 			continue
 		}
 		rtxCodec := webrtc.RTPCodecParameters{
 			RTPCodecCapability: webrtc.RTPCodecCapability{
 				MimeType:    webrtc.MimeTypeRTX,
 				ClockRate:   90000,
-				SDPFmtpLine: apt,
+				SDPFmtpLine: fmt.Sprintf("apt=%d", codec.PayloadType),
 			},
 			PayloadType: rtxPayloadType,
 		}
@@ -377,6 +393,23 @@ func registerCodecs(m *webrtc.MediaEngine, codecs []webrtc.RTPCodecParameters, r
 		usedPayloadTypes[rtxPayloadType] = true
 	}
 	return nil
+}
+
+// rtxAPT returns the payload type an RTX fmtp line associates with, from its apt
+// parameter.
+func rtxAPT(fmtp string) (webrtc.PayloadType, bool) {
+	for _, param := range strings.Split(fmtp, ";") {
+		key, value, found := strings.Cut(strings.TrimSpace(param), "=")
+		if !found || !strings.EqualFold(strings.TrimSpace(key), "apt") {
+			continue
+		}
+		apt, err := strconv.ParseUint(strings.TrimSpace(value), 10, 7)
+		if err != nil {
+			return 0, false
+		}
+		return webrtc.PayloadType(apt), true
+	}
+	return 0, false
 }
 
 // defaultVideoRTCPFeedback is the feedback RegisterDefaultCodecs gives video codecs.
