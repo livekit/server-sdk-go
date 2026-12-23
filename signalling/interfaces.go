@@ -121,6 +121,10 @@ type ConnectParams struct {
 
 	// internal use
 	Codecs []webrtc.RTPCodecParameters
+	// See WithRTXForCodecs
+	RTXForCodecs bool
+	// See WithDefaultVideoFeedbackForCodecs
+	DefaultVideoFeedbackForCodecs bool
 
 	Logger logger.Logger
 }

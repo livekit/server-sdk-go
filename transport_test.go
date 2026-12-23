@@ -23,7 +23,10 @@ import (
 	"github.com/pion/webrtc/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/livekit/protocol/livekit"
 	protoLogger "github.com/livekit/protocol/logger"
+
+	"github.com/livekit/server-sdk-go/v2/signalling"
 )
 
 func TestNewPCTransportCodecsRTX(t *testing.T) {
@@ -53,17 +56,25 @@ func TestNewPCTransportCodecsRTX(t *testing.T) {
 	tests := []struct {
 		name   string
 		codecs []webrtc.RTPCodecParameters
+		addRTX bool
 		// expected RTX payload type -> fmtp in the video m-line
 		rtx map[uint8]string
 	}{
 		{
+			name:   "adds no RTX when not asked to",
+			codecs: []webrtc.RTPCodecParameters{opus, vp8, h264},
+			rtx:    map[uint8]string{},
+		},
+		{
 			name:   "adds RTX for each video codec",
 			codecs: []webrtc.RTPCodecParameters{opus, vp8, h264},
+			addRTX: true,
 			rtx:    map[uint8]string{97: "apt=96", 109: "apt=108"},
 		},
 		{
 			name:   "keeps RTX given by the caller",
 			codecs: []webrtc.RTPCodecParameters{vp8, rtx(120, "apt=96"), h264},
+			addRTX: true,
 			rtx:    map[uint8]string{120: "apt=96", 109: "apt=108"},
 		},
 		{
@@ -72,33 +83,21 @@ func TestNewPCTransportCodecsRTX(t *testing.T) {
 				RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP9, ClockRate: 90000},
 				PayloadType:        97,
 			}},
-			rtx: map[uint8]string{98: "apt=97"},
+			addRTX: true,
+			rtx:    map[uint8]string{98: "apt=97"},
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			transport, err := NewPCTransport(PCTransportParams{Codecs: tc.codecs})
-			require.NoError(t, err)
-			transport.SetLogger(protoLogger.GetLogger())
-			t.Cleanup(func() { require.NoError(t, transport.Close()) })
-
-			pc := transport.PeerConnection()
-			_, err = pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
-				Direction: webrtc.RTPTransceiverDirectionSendonly,
-			})
-			require.NoError(t, err)
-
-			offer, err := pc.CreateOffer(nil)
-			require.NoError(t, err)
-
-			require.Equal(t, tc.rtx, videoRTXCodecs(t, offer.SDP))
+			offer := videoOffer(t, PCTransportParams{Codecs: tc.codecs, RTXForCodecs: tc.addRTX})
+			require.Equal(t, tc.rtx, videoRTXCodecs(t, offer))
 		})
 	}
 }
 
 func TestNewPCTransportCodecsDefaultVideoFeedback(t *testing.T) {
-	transport, err := NewPCTransport(PCTransportParams{Codecs: []webrtc.RTPCodecParameters{
+	codecs := []webrtc.RTPCodecParameters{
 		{
 			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000},
 			PayloadType:        96,
@@ -111,7 +110,65 @@ func TestNewPCTransportCodecsDefaultVideoFeedback(t *testing.T) {
 			},
 			PayloadType: 98,
 		},
-	}})
+	}
+
+	tests := []struct {
+		name            string
+		defaultFeedback bool
+		// expected feedback of the codec given without feedback (96) and with feedback (98)
+		vp8, vp9 []string
+	}{
+		{
+			name: "adds no feedback when not asked to",
+			vp8:  []string{"nack", "nack pli", "transport-cc"},
+			vp9:  []string{"nack", "nack pli", "transport-cc"},
+		},
+		{
+			name:            "adds the default feedback to a codec given without",
+			defaultFeedback: true,
+			vp8:             []string{"goog-remb", "ccm fir", "nack", "nack pli", "transport-cc"},
+			vp9:             []string{"nack", "nack pli", "transport-cc"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			offer := videoOffer(t, PCTransportParams{Codecs: codecs, DefaultVideoFeedback: tc.defaultFeedback})
+
+			var parsed sdp.SessionDescription
+			require.NoError(t, parsed.UnmarshalString(offer))
+			feedback := func(pt uint8) []string {
+				codec, err := parsed.GetCodecForPayloadType(pt)
+				require.NoError(t, err)
+				return codec.RTCPFeedback
+			}
+			require.Equal(t, tc.vp8, feedback(96))
+			require.Equal(t, tc.vp9, feedback(98))
+		})
+	}
+}
+
+func TestCodecsConnectOptions(t *testing.T) {
+	codecs := []livekit.Codec{{Mime: webrtc.MimeTypeVP8}}
+
+	p := &connParams{ConnectParams: &signalling.ConnectParams{}}
+	WithCodecs(codecs)(p)
+	require.False(t, p.RTXForCodecs)
+	require.False(t, p.DefaultVideoFeedbackForCodecs)
+
+	WithRTXForCodecs()(p)
+	require.True(t, p.RTXForCodecs)
+	require.False(t, p.DefaultVideoFeedbackForCodecs)
+
+	WithDefaultVideoFeedbackForCodecs()(p)
+	require.True(t, p.DefaultVideoFeedbackForCodecs)
+}
+
+// videoOffer creates a transport with params and returns its offer for one video transceiver.
+func videoOffer(t *testing.T, params PCTransportParams) string {
+	t.Helper()
+
+	transport, err := NewPCTransport(params)
 	require.NoError(t, err)
 	transport.SetLogger(protoLogger.GetLogger())
 	t.Cleanup(func() { require.NoError(t, transport.Close()) })
@@ -124,21 +181,7 @@ func TestNewPCTransportCodecsDefaultVideoFeedback(t *testing.T) {
 
 	offer, err := pc.CreateOffer(nil)
 	require.NoError(t, err)
-
-	var parsed sdp.SessionDescription
-	require.NoError(t, parsed.UnmarshalString(offer.SDP))
-
-	feedback := func(pt uint8) []string {
-		codec, err := parsed.GetCodecForPayloadType(pt)
-		require.NoError(t, err)
-		return codec.RTCPFeedback
-	}
-	// a codec given without feedback gets the same feedback as with RegisterDefaultCodecs
-	require.Equal(t, []string{"goog-remb", "ccm fir", "nack", "nack pli", "transport-cc"}, feedback(96))
-	// feedback given by the caller is kept
-	require.Equal(t, []string{"nack", "nack pli", "transport-cc"}, feedback(98))
-	// RTX gets no codec-level feedback of its own
-	require.Equal(t, []string{"nack", "nack pli", "transport-cc"}, feedback(97))
+	return offer.SDP
 }
 
 // videoRTXCodecs returns the RTX payload types of the offer's video m-line, with their fmtp.

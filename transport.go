@@ -95,6 +95,10 @@ type PCTransport struct {
 type PCTransportParams struct {
 	Configuration webrtc.Configuration
 	Codecs        []webrtc.RTPCodecParameters
+	// RTXForCodecs pairs each video codec of Codecs with an RTX codec.
+	RTXForCodecs bool
+	// DefaultVideoFeedback gives video codecs of Codecs without RTCP feedback the default video feedback.
+	DefaultVideoFeedback bool
 
 	RetransmitBufferSize       uint16
 	Pacer                      pacer.Factory
@@ -164,7 +168,7 @@ func (t *PCTransport) registerDefaultInterceptors(params PCTransportParams, i *i
 func NewPCTransport(params PCTransportParams) (*PCTransport, error) {
 	m := &webrtc.MediaEngine{}
 	if len(params.Codecs) > 0 {
-		if err := registerCodecs(m, params.Codecs); err != nil {
+		if err := registerCodecs(m, params.Codecs, params.RTXForCodecs, params.DefaultVideoFeedback); err != nil {
 			return nil, err
 		}
 	} else if err := m.RegisterDefaultCodecs(); err != nil {
@@ -320,12 +324,11 @@ func (t *PCTransport) AddICECandidate(candidate webrtc.ICECandidateInit) error {
 	return t.pc.AddICECandidate(candidate)
 }
 
-// registerCodecs registers an explicit codec list the way RegisterDefaultCodecs
-// registers its own: a video codec given without RTCP feedback gets the default
-// video feedback, and each video codec is paired with an RTX codec, at the next
-// payload type, unless the list already has an RTX codec for it or that payload
-// type is taken.
-func registerCodecs(m *webrtc.MediaEngine, codecs []webrtc.RTPCodecParameters) error {
+// registerCodecs registers an explicit codec list. With defaultVideoFeedback, a
+// video codec given without RTCP feedback gets the default video feedback. With
+// rtx, each video codec is paired with an RTX codec, at the next payload type,
+// unless the list already has an RTX codec for it or that payload type is taken.
+func registerCodecs(m *webrtc.MediaEngine, codecs []webrtc.RTPCodecParameters, rtx, defaultVideoFeedback bool) error {
 	usedPayloadTypes := make(map[webrtc.PayloadType]bool, len(codecs))
 	hasRTX := make(map[string]bool)
 	for _, codec := range codecs {
@@ -345,14 +348,14 @@ func registerCodecs(m *webrtc.MediaEngine, codecs []webrtc.RTPCodecParameters) e
 		if isVideo {
 			codecType = webrtc.RTPCodecTypeVideo
 		}
-		if isMedia && len(codec.RTCPFeedback) == 0 {
+		if defaultVideoFeedback && isMedia && len(codec.RTCPFeedback) == 0 {
 			codec.RTCPFeedback = defaultVideoRTCPFeedback()
 		}
 		if err := m.RegisterCodec(codec, codecType); err != nil {
 			return err
 		}
 
-		if !isMedia {
+		if !rtx || !isMedia {
 			continue
 		}
 		apt := fmt.Sprintf("apt=%d", codec.PayloadType)
@@ -360,7 +363,7 @@ func registerCodecs(m *webrtc.MediaEngine, codecs []webrtc.RTPCodecParameters) e
 		if hasRTX[apt] || usedPayloadTypes[rtxPayloadType] {
 			continue
 		}
-		rtx := webrtc.RTPCodecParameters{
+		rtxCodec := webrtc.RTPCodecParameters{
 			RTPCodecCapability: webrtc.RTPCodecCapability{
 				MimeType:    webrtc.MimeTypeRTX,
 				ClockRate:   90000,
@@ -368,7 +371,7 @@ func registerCodecs(m *webrtc.MediaEngine, codecs []webrtc.RTPCodecParameters) e
 			},
 			PayloadType: rtxPayloadType,
 		}
-		if err := m.RegisterCodec(rtx, webrtc.RTPCodecTypeVideo); err != nil {
+		if err := m.RegisterCodec(rtxCodec, webrtc.RTPCodecTypeVideo); err != nil {
 			return err
 		}
 		usedPayloadTypes[rtxPayloadType] = true

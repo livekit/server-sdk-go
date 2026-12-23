@@ -267,6 +267,10 @@ func WithCapabilities(caps ...livekit.ClientInfo_Capability) ConnectOption {
 	}
 }
 
+// WithCodecs replaces the default codec list with codecs, on both the publisher
+// and the subscriber transport. Unlike the default list, codecs get no RTX and
+// no default RTCP feedback: see WithRTXForCodecs and
+// WithDefaultVideoFeedbackForCodecs.
 func WithCodecs(codecs []livekit.Codec) ConnectOption {
 	return func(p *connParams) {
 		pCodecs := make([]webrtc.RTPCodecParameters, 0, len(codecs))
@@ -274,6 +278,25 @@ func WithCodecs(codecs []livekit.Codec) ConnectOption {
 			pCodecs = append(pCodecs, protoCodecs.ToWebrtcCodecParameters(&codecs[i]))
 		}
 		p.Codecs = pCodecs
+	}
+}
+
+// WithRTXForCodecs pairs each video codec of a WithCodecs list with an RTX
+// codec, as the default codec list does. The RTX codec takes the next payload
+// type. A codec gets no RTX when the list already has an RTX codec for it, or
+// when the next payload type is taken. Without WithCodecs, it has no effect.
+func WithRTXForCodecs() ConnectOption {
+	return func(p *connParams) {
+		p.RTXForCodecs = true
+	}
+}
+
+// WithDefaultVideoFeedbackForCodecs gives each video codec of a WithCodecs list
+// that has no RTCP feedback the feedback of the default codec list: goog-remb,
+// ccm fir, nack and nack pli. Without WithCodecs, it has no effect.
+func WithDefaultVideoFeedbackForCodecs() ConnectOption {
+	return func(p *connParams) {
+		p.DefaultVideoFeedbackForCodecs = true
 	}
 }
 
