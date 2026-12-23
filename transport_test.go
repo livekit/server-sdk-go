@@ -78,10 +78,10 @@ func TestNewPCTransportCodecsRTX(t *testing.T) {
 			rtx:    map[uint8]string{120: "apt=96", 109: "apt=108"},
 		},
 		{
-			name:   "keeps RTX given by the caller with more parameters",
+			name:   "keeps RTX given by the caller with more parameters and adds plain RTX",
 			codecs: []webrtc.RTPCodecParameters{vp8, rtx(120, "apt=96;rtx-time=200")},
 			addRTX: true,
-			rtx:    map[uint8]string{120: "apt=96;rtx-time=200"},
+			rtx:    map[uint8]string{97: "apt=96", 120: "apt=96;rtx-time=200"},
 		},
 		{
 			name: "skips RTX after payload type 127",
