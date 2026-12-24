@@ -16,6 +16,7 @@ package lksdk
 
 import (
 	"errors"
+	"net/http"
 
 	"github.com/livekit/server-sdk-go/v2/signalling"
 	"github.com/twitchtv/twirp"
@@ -25,6 +26,30 @@ import (
 // code, message, and any metadata the server attached. Use errors.As to extract
 // it from a returned error.
 type ServerError = twirp.Error
+
+// ValidationError is returned when the server refuses a connection request.
+// StatusCode is the HTTP status of the validate request. Use errors.As to
+// extract it from a returned error.
+type ValidationError struct {
+	StatusCode int
+	Message    string
+}
+
+func (e *ValidationError) Error() string {
+	return e.Message
+}
+
+// permanent reports whether every region gives the same answer for this
+// request, for example a name over a size limit. Another attempt cannot succeed.
+// A 401 can come from a host that does not know the API key, for example a stale
+// preferred URL, and a 404, a 429 or a 5xx can depend on the region or the time.
+func (e *ValidationError) permanent() bool {
+	switch e.StatusCode {
+	case http.StatusBadRequest, http.StatusForbidden:
+		return true
+	}
+	return false
+}
 
 var (
 	ErrConnectionTimeout        = errors.New("could not connect after timeout")

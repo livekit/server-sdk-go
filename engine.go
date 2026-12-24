@@ -343,6 +343,10 @@ func (e *RTCEngine) join(
 			}
 			e.cleanupConnection()
 			cleanupPublish()
+			if vErr := (*ValidationError)(nil); errors.As(verr, &vErr) && vErr.permanent() {
+				// Every region gives the same answer.
+				return verr
+			}
 			continue
 		}
 
@@ -1625,7 +1629,7 @@ func (e *RTCEngine) validate(
 	} else {
 		e.log.Errorw("validation error", errors.New(errString))
 	}
-	return errors.New(errString)
+	return &ValidationError{StatusCode: hresp.StatusCode, Message: errString}
 }
 
 // signalling.SignalTransportHandler implementation
