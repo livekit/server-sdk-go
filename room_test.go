@@ -138,3 +138,46 @@ func TestSubscriptionPermissionUpdate(t *testing.T) {
 	}
 	require.Equal(t, []bool{false, true}, calls)
 }
+
+func TestRejoinRemovesActiveSpeaker(t *testing.T) {
+	changes := make(chan []Participant, 4)
+	r := &eventRoom{Room: NewRoom(&RoomCallback{
+		OnActiveSpeakersChanged: func(speakers []Participant) { changes <- speakers },
+	})}
+	defer r.Disconnect()
+	r.update(active("PA", 1000))
+	other := r.addRemoteParticipant(&livekit.ParticipantInfo{Sid: "other", Identity: "other"}, false)
+	r.OnSpeakersChanged([]*livekit.SpeakerInfo{
+		{Sid: "PA", Active: true, Level: 0.8},
+		{Sid: "other", Active: true, Level: 0.2},
+	})
+	next := func() []Participant {
+		t.Helper()
+		select {
+		case speakers := <-changes:
+			return speakers
+		case <-time.After(time.Second):
+			t.Fatal("missing speaker change")
+			return nil
+		}
+	}
+	before := next()
+	r.update(active("PB", 2000))
+	require.Len(t, r.ActiveSpeakers(), 1)
+	require.Same(t, other, r.ActiveSpeakers()[0])
+	require.Equal(t, "PA", before[0].SID(), "a previously delivered snapshot changed")
+	require.Equal(t, []Participant{other}, next())
+	r.OnSpeakersChanged([]*livekit.SpeakerInfo{{Sid: "PA"}, {Sid: "PB", Active: true, Level: 0.9}})
+	require.Equal(t, []Participant{r.GetParticipantBySID("PB"), other}, r.ActiveSpeakers())
+}
+
+func TestSpeakerUpdateCannotRestoreReplacedParticipant(t *testing.T) {
+	r := &eventRoom{Room: NewRoom(nil)}
+	defer r.Disconnect()
+	r.update(active("PA", 1000))
+	r.GetParticipantBySID("PA").Callback.OnIsSpeakingChanged = func(Participant) {
+		r.update(active("PB", 2000))
+	}
+	r.OnSpeakersChanged([]*livekit.SpeakerInfo{{Sid: "PA", Active: true, Level: 0.8}})
+	require.Empty(t, r.ActiveSpeakers())
+}
