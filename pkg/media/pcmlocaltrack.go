@@ -122,8 +122,8 @@ func NewPCMLocalTrack(
 	// opusWriter writes opus payloads to the track
 	var opusWriter media.WriteCloser[opus.Sample]
 	if params.Encryptor != nil {
-		encryptionHandler := newEncryptionHandler(track, params.Encryptor, sourceSampleRate)
-		opusWriter = media.FromSampleWriter[opus.Sample](webrtcV4SampleWriter{encryptionHandler}, sourceSampleRate, defaultPCMFrameDuration)
+		encryptionHandler := newEncryptionHandler(track, params.Encryptor, DefaultOpusSampleRate)
+		opusWriter = media.FromSampleWriter[opus.Sample](webrtcV4SampleWriter{encryptionHandler}, DefaultOpusSampleRate, defaultPCMFrameDuration)
 	} else {
 		opusWriter = media.FromSampleWriter[opus.Sample](webrtcV4SampleWriter{track}, DefaultOpusSampleRate, defaultPCMFrameDuration)
 	}
