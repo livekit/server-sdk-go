@@ -112,22 +112,35 @@ func main() {
 
 	// reading text as a whole
 	receiverRoom.RegisterTextStreamHandler("text-read-all", func(reader *lksdk.TextStreamReader, participantIdentity string) {
+		defer wg.Done()
 		logger.Infow("received text-read-all text stream")
 		res := reader.ReadAll()
+		if err := reader.Err(); err != nil {
+			logger.Errorw("failed to read text stream", err)
+			return
+		}
 		logger.Infow("read text-read-all text stream", "text", res)
-		wg.Done()
 	})
 
 	receiverRoom.RegisterByteStreamHandler("file-read-all", func(reader *lksdk.ByteStreamReader, participantIdentity string) {
+		defer wg.Done()
 		logger.Infow("received file-read-all file stream")
 		streamBytes := reader.ReadAll()
+		if err := reader.Err(); err != nil {
+			logger.Errorw("failed to read file stream", err)
+			return
+		}
 
 		fileName := "received"
 		ext, _ := mime.ExtensionsByType(reader.Info.MimeType)
 		fileName += ext[1]
+		if size := reader.Info.Size; size != nil && uint64(len(streamBytes)) != *size {
+			logger.Warnw("file size mismatch", nil, "file", fileName, "expected", *size, "received", len(streamBytes))
+			return
+		}
+
 		os.WriteFile(fileName, streamBytes, 0644)
 		logger.Infow("wrote file-read-all file stream to received.mp4")
-		wg.Done()
 	})
 
 	// sending text as a whole
