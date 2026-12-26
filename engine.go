@@ -773,21 +773,27 @@ func (e *RTCEngine) waitUntilConnected(timeout time.Duration) error {
 	})
 }
 
-// ensurePublisherConnected waits for the publisher connection, giving up when ctx ends or the
-// connect timeout passes, whichever comes first.
-func (e *RTCEngine) ensurePublisherConnected(ctx context.Context, ensureDataReady bool) error {
+// ensurePublisherConnected waits for the publisher connection and, when dataReady isn't nil,
+// for dataReady to report true, giving up when ctx ends or the connect timeout passes, whichever
+// comes first. Each sender passes a check for the channel it needs, so a closed channel doesn't
+// hold up sends on the others.
+func (e *RTCEngine) ensurePublisherConnected(ctx context.Context, dataReady func() bool) error {
 	e.pclock.Lock()
 	subscriberPrimary := e.subscriberPrimary
 	e.pclock.Unlock()
 	connectTimeout := e.connectionManager.getConnectTimeout()
 	if !subscriberPrimary {
-		return waitUntilConnected(ctx, connectTimeout, e.IsConnected)
+		// The publisher is the primary connection (single-PC mode): it's connected once joined,
+		// but a send before its data channel opens is dropped, so wait for the channel too.
+		return waitUntilConnected(ctx, connectTimeout, func() bool {
+			return e.IsConnected() && (dataReady == nil || dataReady())
+		})
 	}
 
 	var negotiated bool
 	return waitUntilConnected(ctx, connectTimeout, func() bool {
 		if publisher, ok := e.Publisher(); ok {
-			if publisher.IsConnected() && (!ensureDataReady || e.dataPubChannelReady()) {
+			if publisher.IsConnected() && (dataReady == nil || dataReady()) {
 				return true
 			}
 			if !negotiated {
@@ -799,12 +805,27 @@ func (e *RTCEngine) ensurePublisherConnected(ctx context.Context, ensureDataRead
 	})
 }
 
+// dataPubChannelReady reports whether all three publisher data channels are open.
 func (e *RTCEngine) dataPubChannelReady() bool {
 	e.dclock.RLock()
 	defer e.dclock.RUnlock()
-	return e.reliableDC.ReadyState() == webrtc.DataChannelStateOpen &&
-		e.lossyDC.ReadyState() == webrtc.DataChannelStateOpen &&
-		e.dataTrackDC.ReadyState() == webrtc.DataChannelStateOpen
+	return dataChannelOpen(e.reliableDC) && dataChannelOpen(e.lossyDC) && dataChannelOpen(e.dataTrackDC)
+}
+
+// dataPacketChannelReady returns a check that the publisher's data channel for kind is open.
+func (e *RTCEngine) dataPacketChannelReady(kind livekit.DataPacket_Kind) func() bool {
+	return func() bool { return dataChannelOpen(e.GetDataChannel(kind)) }
+}
+
+// dataTrackChannelReady reports whether the publisher's data track channel is open.
+func (e *RTCEngine) dataTrackChannelReady() bool {
+	e.dclock.RLock()
+	defer e.dclock.RUnlock()
+	return dataChannelOpen(e.dataTrackDC)
+}
+
+func dataChannelOpen(dc *webrtc.DataChannel) bool {
+	return dc != nil && dc.ReadyState() == webrtc.DataChannelStateOpen
 }
 
 func (e *RTCEngine) RegisterTrackPublishedListener(cid string, c chan *livekit.TrackPublishedResponse) {
@@ -1265,7 +1286,7 @@ func filterTURNServers(iceServers []*livekit.ICEServer) []*livekit.ICEServer {
 }
 
 func (e *RTCEngine) publishDataPacket(pck *livekit.DataPacket, kind livekit.DataPacket_Kind) error {
-	err := e.ensurePublisherConnected(context.Background(), true)
+	err := e.ensurePublisherConnected(context.Background(), e.dataPacketChannelReady(kind))
 	if err != nil {
 		e.log.Errorw("could not ensure publisher connected", err)
 		return err

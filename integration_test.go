@@ -834,7 +834,7 @@ func TestForceTLS(t *testing.T) {
 
 	pub.Simulate(SimulateForceTLS)
 	require.Eventually(t, func() bool {
-		return reconnected.Load() && pub.engine.ensurePublisherConnected(context.Background(), true) == nil
+		return reconnected.Load() && pub.engine.ensurePublisherConnected(context.Background(), pub.engine.dataPubChannelReady) == nil
 	}, 15*time.Second, 100*time.Millisecond)
 
 	pub.log.Infow("reconnected")
