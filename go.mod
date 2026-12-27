@@ -25,7 +25,7 @@ require (
 	github.com/pion/webrtc/v5 v5.0.0-rc.2
 	github.com/stretchr/testify v1.12.1
 	github.com/twitchtv/twirp v8.1.3+incompatible
-	github.com/urfave/cli/v3 v3.14.0
+	github.com/urfave/cli/v3 v3.15.1
 	go.uber.org/atomic v1.12.0
 	golang.org/x/crypto v0.59.0
 	google.golang.org/protobuf v1.36.12
