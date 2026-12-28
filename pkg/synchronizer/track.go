@@ -43,6 +43,9 @@ const (
 	cPTSAdjustmentLogSampleStep = 400 * time.Millisecond
 	cMaxTimelyPacketAge         = 10 * time.Second
 	cDefaultOldPacketThreshold  = time.Second * 2
+
+	cPersistentSRDriftReports   = 5
+	cPersistentSRDriftTolerance = 100 * time.Millisecond
 )
 
 //go:generate go run github.com/maxbrunsfeld/counterfeiter/v6 -generate
@@ -97,8 +100,10 @@ type TrackSynchronizer struct {
 	totalPTSAdjustmentNegative time.Duration
 
 	// sender reports
-	lastSR *augmentedSenderReport
-	onSR   func(duration time.Duration)
+	lastSR                *augmentedSenderReport
+	onSR                  func(duration time.Duration)
+	persistentSRDrift     time.Duration
+	numPersistentSRDrifts int
 
 	nextPTSAdjustmentAt time.Time
 
@@ -653,14 +658,24 @@ func (t *TrackSynchronizer) onSenderReportWithRebase(pkt *rtcp.SenderReport) {
 	}
 
 	if !t.acceptableSRDrift(drift) {
+		if t.usesOneShotSenderReportSync() || !t.isPersistentSRDrift(drift) {
+			t.logger.Infow(
+				"ignoring sender report with unacceptable drift",
+				"receivedSR", wrappedAugmentedSenderReportLogger{augmented},
+				"state", t,
+				"drift", drift,
+			)
+			return
+		}
 		t.logger.Infow(
-			"ignoring sender report with unacceptable drift",
+			"accepting persistent sender report drift",
 			"receivedSR", wrappedAugmentedSenderReportLogger{augmented},
 			"state", t,
 			"drift", drift,
 		)
-		return
+		t.stats.numPersistentSRDriftsAccepted++
 	}
+	t.numPersistentSRDrifts = 0
 
 	if t.onSR != nil {
 		t.onSR(drift)
@@ -809,6 +824,15 @@ func (t *TrackSynchronizer) acceptableSRDrift(drift time.Duration) bool {
 	}
 	return drift.Abs() < oldPacketThreshold
 
+}
+
+func (t *TrackSynchronizer) isPersistentSRDrift(drift time.Duration) bool {
+	if t.numPersistentSRDrifts == 0 || (drift-t.persistentSRDrift).Abs() > cPersistentSRDriftTolerance {
+		t.persistentSRDrift = drift
+		t.numPersistentSRDrifts = 0
+	}
+	t.numPersistentSRDrifts++
+	return t.numPersistentSRDrifts >= cPersistentSRDriftReports
 }
 
 func (t *TrackSynchronizer) usesRebasedSenderReports() bool {
@@ -1128,6 +1152,7 @@ type stats struct {
 	numSenderReportsDroppedDuplicate  uint32
 	numOneShotCorrections             uint32
 	numOneShotCorrectionsCleared      uint32
+	numPersistentSRDriftsAccepted     uint32
 }
 
 func (s stats) MarshalLogObject(e zapcore.ObjectEncoder) error {
@@ -1166,5 +1191,6 @@ func (s stats) MarshalLogObject(e zapcore.ObjectEncoder) error {
 	e.AddUint32("numSenderReportsDroppedDuplicate", s.numSenderReportsDroppedDuplicate)
 	e.AddUint32("numOneShotCorrections", s.numOneShotCorrections)
 	e.AddUint32("numOneShotCorrectionsCleared", s.numOneShotCorrectionsCleared)
+	e.AddUint32("numPersistentSRDriftsAccepted", s.numPersistentSRDriftsAccepted)
 	return nil
 }

@@ -542,6 +542,74 @@ func TestAcceptableSRDrift_FallsBackToDefault(t *testing.T) {
 	require.False(t, ts.acceptableSRDrift(3*time.Second))
 }
 
+func newPersistentDriftTS(t *testing.T) *TrackSynchronizer {
+	ts := newTSForTests(t, 90000, webrtc.RTPCodecTypeVideo)
+	ts.senderReportSyncMode = SenderReportSyncModeRebase
+	ts.maxTsDiff = 5 * time.Second
+	ts.maxMediaRunningTimeDelay = 2950 * time.Millisecond
+	ts.startTime = time.Now().Add(-10 * time.Minute)
+	ts.lastPTS = 10*time.Minute + 4*time.Second
+	ts.lastTS = ts.startRTP + ts.ToRTP(ts.lastPTS)
+	return ts
+}
+
+func sendSenderReportAfter(ts *TrackSynchronizer, elapsed, rtpShift time.Duration) {
+	ts.startTime = ts.startTime.Add(-elapsed)
+	ts.onSenderReportWithRebase(&rtcp.SenderReport{
+		SSRC:    uint32(ts.track.SSRC()),
+		NTPTime: uint64(mediatransportutil.ToNtpTime(time.Now())),
+		RTPTime: ts.lastTS + ts.ToRTP(time.Since(ts.startTime)-10*time.Minute) + ts.ToRTP(rtpShift),
+	})
+}
+
+func TestOnSenderReportWithRebase_AcceptsPersistentDrift(t *testing.T) {
+	ts := newPersistentDriftTS(t)
+
+	for i := 1; i < cPersistentSRDriftReports; i++ {
+		sendSenderReportAfter(ts, 3*time.Second, 0)
+		require.Equal(t, ts.basePTSOffset, ts.desiredPTSOffset, "report %d should be ignored", i)
+	}
+
+	sendSenderReportAfter(ts, 3*time.Second, 0)
+	require.Equal(t, uint32(1), ts.stats.numPersistentSRDriftsAccepted)
+	require.InDelta(t, float64(ts.basePTSOffset-4*time.Second), float64(ts.desiredPTSOffset), float64(100*time.Millisecond))
+}
+
+func TestOnSenderReportWithRebase_IgnoresInconsistentDrift(t *testing.T) {
+	t.Run("drift that does not settle", func(t *testing.T) {
+		ts := newPersistentDriftTS(t)
+		for i := 0; i < 2*cPersistentSRDriftReports; i++ {
+			shift := time.Duration(i%2) * 500 * time.Millisecond
+			sendSenderReportAfter(ts, 3*time.Second, -shift)
+		}
+		require.Zero(t, ts.stats.numPersistentSRDriftsAccepted)
+		require.Equal(t, ts.basePTSOffset, ts.desiredPTSOffset)
+	})
+
+	t.Run("acceptable report restarts the count", func(t *testing.T) {
+		ts := newPersistentDriftTS(t)
+		for i := 1; i < cPersistentSRDriftReports; i++ {
+			sendSenderReportAfter(ts, 3*time.Second, 0)
+		}
+		sendSenderReportAfter(ts, 3*time.Second, -4*time.Second)
+		require.NotNil(t, ts.lastSR, "the in-range report should be accepted")
+		for i := 1; i < cPersistentSRDriftReports; i++ {
+			sendSenderReportAfter(ts, 3*time.Second, 0)
+		}
+		require.Zero(t, ts.stats.numPersistentSRDriftsAccepted)
+	})
+
+	t.Run("one-shot mode is unchanged", func(t *testing.T) {
+		ts := newPersistentDriftTS(t)
+		ts.senderReportSyncMode = SenderReportSyncModeOneShot
+		ts.oneShotDriftCorrectionThreshold = time.Second
+		for i := 0; i < 2*cPersistentSRDriftReports; i++ {
+			sendSenderReportAfter(ts, 3*time.Second, 0)
+		}
+		require.Zero(t, ts.stats.numPersistentSRDriftsAccepted)
+	})
+}
+
 func TestOnSenderReportWithRebase_OneShotSkipsStartTimeAdjustmentScenario(t *testing.T) {
 	newConfiguredTS := func(mode SenderReportSyncMode) *TrackSynchronizer {
 		ts := newTSForTests(t, 48000, webrtc.RTPCodecTypeAudio)
