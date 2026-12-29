@@ -40,6 +40,9 @@ type OggReader struct {
 	segment uint8
 	offset  int
 
+	serial uint32 // stream and number of the last page, to notice a missing page
+	index  uint32
+
 	checksumTable *[256]uint32
 	doChecksum    bool
 }
@@ -207,6 +210,7 @@ func (o *OggReader) readPage() (*OggPage, error) {
 // Instead of returning the entire page, this will return one sample at a time.
 func (o *OggReader) ReadPacket() ([]byte, error) {
 	packet := []byte{}
+	skip := false
 	for {
 		if o.page == nil {
 			page, err := o.readPage()
@@ -218,9 +222,15 @@ func (o *OggReader) ReadPacket() ([]byte, error) {
 			o.offset = 0
 			o.segment = 0
 
-			if page.headerType&pageHeaderTypeContinuedPacket == 0 {
+			continued := page.headerType&pageHeaderTypeContinuedPacket != 0
+			consecutive := page.serial == o.serial && page.index == o.index+1
+			o.serial, o.index = page.serial, page.index
+
+			if !continued || !consecutive {
 				// The rest of an unfinished packet is missing, drop what was read of it
 				packet = packet[:0]
+				// After a missing page, the rest of a packet is of no use either
+				skip = continued
 			}
 		}
 
@@ -239,6 +249,12 @@ func (o *OggReader) ReadPacket() ([]byte, error) {
 
 		if int(o.segment) == len(o.page.segmentsTable) {
 			o.page = nil
+		}
+
+		if skip {
+			packet = packet[:0]
+			skip = !finished
+			continue
 		}
 
 		// A packet that ends the page with a segment of 255 bytes continues on the next page

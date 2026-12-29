@@ -2,6 +2,7 @@ package oggreader
 
 import (
 	"bytes"
+	"encoding/binary"
 	"io"
 	"testing"
 
@@ -81,6 +82,26 @@ func TestReadPacket(t *testing.T) {
 			err:  io.EOF,
 		},
 		{
+			name: "page in the middle of a packet is missing",
+			pages: [][]byte{
+				oggPage(0, []byte{100, 255}, small, large[:255]),
+				nil,
+				oggPage(continuedPacket, []byte{255}, large[510:765]),
+				oggPage(continuedPacket, []byte{255, 255, 0, 100}, large[765:], small),
+			},
+			want: [][]byte{small, small},
+			err:  io.EOF,
+		},
+		{
+			name: "packet continues on a page of another stream",
+			pages: [][]byte{
+				oggPage(0, []byte{100, 255}, small, large[:255]),
+				otherStream(oggPage(continuedPacket, []byte{45, 100}, large[255:300], small)),
+			},
+			want: [][]byte{small, small},
+			err:  io.EOF,
+		},
+		{
 			name:  "stream ends after an unfinished packet",
 			pages: [][]byte{oggPage(0, []byte{100, 255}, small, large[:255])},
 			want:  [][]byte{small},
@@ -117,8 +138,15 @@ func TestTagsSpanSeveralPages(t *testing.T) {
 	}, [][]byte{small}, io.EOF)
 }
 
+// requirePackets numbers the pages, a nil page is a missing one
 func requirePackets(t *testing.T, pages, want [][]byte, wantErr error) {
 	t.Helper()
+
+	for i, page := range pages {
+		if page != nil {
+			binary.LittleEndian.PutUint32(page[18:], uint32(i))
+		}
+	}
 
 	reader, _, err := newWith(bytes.NewReader(bytes.Join(pages, nil)), false)
 	require.NoError(t, err)
@@ -155,4 +183,9 @@ func oggPage(headerType uint8, segmentsTable []byte, payload ...[]byte) []byte {
 	page[26] = uint8(len(segmentsTable))
 	page = append(page, segmentsTable...)
 	return append(page, bytes.Join(payload, nil)...)
+}
+
+func otherStream(page []byte) []byte {
+	page[14]++
+	return page
 }
