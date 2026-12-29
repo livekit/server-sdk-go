@@ -96,6 +96,9 @@ type ReaderSampleProvider struct {
 
 	// for h264
 	h264reader *h264reader.H264Reader
+	// NAL or read error that ended the previous picture, returned by the next read
+	h264PendingNAL *h264reader.NAL
+	h264PendingErr error
 
 	// for h265
 	h265reader *h265reader.H265Reader
@@ -356,31 +359,14 @@ func (p *ReaderSampleProvider) NextSample(ctx context.Context) (media.Sample, er
 	sample := media.Sample{}
 	switch p.Mime {
 	case webrtc.MimeTypeH264:
-		var (
-			nalUnitType h264reader.NalUnitType
-			nalUnitData []byte
-			err         error
-		)
-		switch p.h26xStreamingFormat {
-		case H26xStreamingFormatLengthPrefixed:
-			nalUnitType, nalUnitData, err = nextNALH264LengthPrefixed(p.reader, p.maxNALSize)
-			if err != nil {
-				return sample, err
-			}
-
-		default:
-			var nal *h264reader.NAL
-			nal, err = p.h264reader.NextNAL()
-			if err != nil {
-				return sample, err
-			}
-			nalUnitType = nal.UnitType
-			nalUnitData = nal.Data
+		nal, err := p.nextH264NAL()
+		if err != nil {
+			return sample, err
 		}
 
-		if nalUnitType == h264reader.NalUnitTypeSEI {
+		if nal.UnitType == h264reader.NalUnitTypeSEI {
 			if p.appendPacketTrailer {
-				if meta, ok := parseH264SEIPacketTrailer(nalUnitData); ok {
+				if meta, ok := parseH264SEIPacketTrailer(nal.Data); ok {
 					p.pendingFrameMetadata = &meta
 				}
 			}
@@ -393,7 +379,7 @@ func (p *ReaderSampleProvider) NextSample(ctx context.Context) (media.Sample, er
 		}
 
 		isFrame := false
-		switch nalUnitType {
+		switch nal.UnitType {
 		case h264reader.NalUnitTypeCodedSliceDataPartitionA,
 			h264reader.NalUnitTypeCodedSliceDataPartitionB,
 			h264reader.NalUnitTypeCodedSliceDataPartitionC,
@@ -402,11 +388,29 @@ func (p *ReaderSampleProvider) NextSample(ctx context.Context) (media.Sample, er
 			isFrame = true
 		}
 
-		sample.Data = nalUnitData
+		sample.Data = nal.Data
 		if !isFrame {
 			// return it without duration
 			return sample, nil
 		}
+
+		// Collect the remaining slices, the whole picture lasts one frame.
+		var builder h265AccessUnitBuilder
+		builder.Append(nal.Data)
+		for {
+			nal, err = p.nextH264NAL()
+			if err != nil {
+				// Return the picture now and the error on the next call.
+				p.h264PendingErr = err
+				break
+			}
+			if !h264ContinuesPicture(nal) {
+				p.h264PendingNAL = nal
+				break
+			}
+			builder.Append(nal.Data)
+		}
+		sample.Data = builder.Bytes()
 
 		if p.pendingFrameMetadata != nil {
 			sample.Data = appendPacketTrailer(sample.Data, *p.pendingFrameMetadata)
@@ -788,6 +792,47 @@ func detectWavFormat(r io.Reader) (*wavReader, string, error) {
 	}
 
 	return wavReader, mime, nil
+}
+
+func (p *ReaderSampleProvider) nextH264NAL() (*h264reader.NAL, error) {
+	if p.h264PendingNAL != nil {
+		// Consume the buffered NAL that ended the previous picture.
+		nal := p.h264PendingNAL
+		p.h264PendingNAL = nil
+		return nal, nil
+	}
+	if p.h264PendingErr != nil {
+		err := p.h264PendingErr
+		p.h264PendingErr = nil
+		return nil, err
+	}
+
+	if p.h26xStreamingFormat == H26xStreamingFormatLengthPrefixed {
+		nalUnitType, nalUnitData, err := nextNALH264LengthPrefixed(p.reader, p.maxNALSize)
+		if err != nil {
+			return nil, err
+		}
+		return &h264reader.NAL{UnitType: nalUnitType, Data: nalUnitData}, nil
+	}
+	return p.h264reader.NextNAL()
+}
+
+// h264ContinuesPicture reports whether a NAL following a slice belongs to the same picture.
+func h264ContinuesPicture(nal *h264reader.NAL) bool {
+	switch nal.UnitType {
+	case h264reader.NalUnitTypeCodedSliceDataPartitionB,
+		h264reader.NalUnitTypeCodedSliceDataPartitionC:
+		// These carry more data of the preceding partition A.
+		return true
+	case h264reader.NalUnitTypeCodedSliceDataPartitionA,
+		h264reader.NalUnitTypeCodedSliceIdr,
+		h264reader.NalUnitTypeCodedSliceNonIdr:
+		// first_mb_in_slice is the Exp-Golomb value after the 1-byte header.
+		// Its first bit is set only for 0, which starts a new picture.
+		return len(nal.Data) > 1 && nal.Data[1]&0x80 == 0
+	default:
+		return false
+	}
 }
 
 func (p *ReaderSampleProvider) nextH265NAL() (*h265reader.NAL, error) {

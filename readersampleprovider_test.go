@@ -573,6 +573,154 @@ func TestH265OnBind_LengthPrefixedSkipsAnnexBReader(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// H264 NextSample
+// ---------------------------------------------------------------------------
+
+func TestH264NextSample(t *testing.T) {
+	sc := []byte{0, 0, 0, 1}
+	aud := []byte{0x09, 0xf0}
+	sps := []byte{0x67, 0x42, 0x1f}
+	pps := []byte{0x68, 0xce}
+	sei := []byte{0x06, 0x05, 0x01, 0xaa, 0x80}
+
+	idr := []byte{0x65, 0x88, 0x11}                   // first_mb_in_slice 0
+	idrMB1 := []byte{0x65, 0x44, 0x22}                // first_mb_in_slice 1
+	idrMB8159 := []byte{0x65, 0x00, 0x0f, 0xf0, 0x33} // first_mb_in_slice 8159, 25 bits
+	slice := []byte{0x41, 0x9a, 0x44}                 // first_mb_in_slice 0
+	sliceMB40 := []byte{0x41, 0x05, 0x25, 0x55}       // first_mb_in_slice 40, 11 bits
+
+	// Partitions B and C start with slice_id, here 0, and not with first_mb_in_slice.
+	partA := []byte{0x42, 0x88, 0x01}
+	partB := []byte{0x43, 0x88, 0x02}
+	partC := []byte{0x44, 0x88, 0x03}
+
+	frame := func(data []byte) media.Sample {
+		return media.Sample{Data: data, Duration: defaultH264FrameDuration}
+	}
+
+	tests := []struct {
+		name string
+		nals [][]byte
+		want []media.Sample
+	}{
+		{
+			name: "one slice per picture",
+			nals: [][]byte{idr, slice, slice},
+			want: []media.Sample{frame(idr), frame(slice), frame(slice)},
+		},
+		{
+			name: "several slices per picture",
+			nals: [][]byte{idr, idrMB1, idrMB8159, slice, sliceMB40},
+			want: []media.Sample{
+				frame(concat(sc, idr, sc, idrMB1, sc, idrMB8159)),
+				frame(concat(sc, slice, sc, sliceMB40)),
+			},
+		},
+		{
+			name: "other NALs around pictures",
+			nals: [][]byte{aud, sps, pps, sei, idr, idrMB1, aud, sei, slice, sliceMB40, sps, pps, idr},
+			want: []media.Sample{
+				{Data: aud}, {Data: sps}, {Data: pps}, {},
+				frame(concat(sc, idr, sc, idrMB1)),
+				{Data: aud}, {},
+				frame(concat(sc, slice, sc, sliceMB40)),
+				{Data: sps}, {Data: pps},
+				frame(idr),
+			},
+		},
+		{
+			name: "stream starting inside a picture",
+			nals: [][]byte{idrMB1, idrMB8159, slice},
+			want: []media.Sample{frame(concat(sc, idrMB1, sc, idrMB8159)), frame(slice)},
+		},
+		{
+			name: "data partitions",
+			nals: [][]byte{partA, partB, partC, partA},
+			want: []media.Sample{frame(concat(sc, partA, sc, partB, sc, partC)), frame(partA)},
+		},
+		{
+			name: "slice too short to parse",
+			nals: [][]byte{idr, {0x41}, slice},
+			want: []media.Sample{frame(idr), frame([]byte{0x41}), frame(slice)},
+		},
+	}
+
+	for _, tt := range tests {
+		var annexB, lengthPrefixed []byte
+		for _, nal := range tt.nals {
+			annexB = concat(annexB, sc, nal)
+			lengthPrefixed = concat(lengthPrefixed, lengthPrefix(nal))
+		}
+
+		t.Run(tt.name+"/annexb", func(t *testing.T) {
+			p := newH264Provider(t, annexB, H26xStreamingFormatAnnexB)
+			requireH264Samples(t, p, tt.want)
+		})
+		t.Run(tt.name+"/length prefixed", func(t *testing.T) {
+			p := newH264Provider(t, lengthPrefixed, H26xStreamingFormatLengthPrefixed)
+			requireH264Samples(t, p, tt.want)
+		})
+	}
+}
+
+func TestH264NextSample_FrameDuration(t *testing.T) {
+	sps := []byte{0x67, 0x42}
+	first := []byte{0x65, 0x88, 0x11}
+	second := []byte{0x65, 0x44, 0x22}
+	sc := []byte{0, 0, 0, 1}
+
+	p := newH264Provider(t, concat(sc, sps, sc, first, sc, second), H26xStreamingFormatAnnexB)
+	p.FrameDuration = 40 * time.Millisecond
+
+	requireH264Samples(t, p, []media.Sample{
+		{Data: sps},
+		{Data: concat(sc, first, sc, second), Duration: 40 * time.Millisecond},
+	})
+}
+
+func TestH264NextSample_WithUserTimestamp(t *testing.T) {
+	sc := []byte{0, 0, 0, 1}
+	first := []byte{0x65, 0x88, 0x11}
+	second := []byte{0x65, 0x44, 0x22}
+	meta1 := FrameMetadata{UserTimestamp: 1234567890, FrameId: 1}
+	meta2 := FrameMetadata{UserTimestamp: 1234567923, FrameId: 2}
+
+	stream := concat(
+		sc, buildH264PacketTrailerSEI(meta1), sc, first, sc, second,
+		sc, buildH264PacketTrailerSEI(meta2), sc, first, sc, second,
+	)
+	p := newH264Provider(t, stream, H26xStreamingFormatAnnexB)
+	p.appendPacketTrailer = true
+
+	// The trailer follows the last slice and carries the metadata of its own picture.
+	picture := concat(sc, first, sc, second)
+	requireH264Samples(t, p, []media.Sample{
+		{},
+		{Data: appendPacketTrailer(picture, meta1), Duration: defaultH264FrameDuration},
+		{},
+		{Data: appendPacketTrailer(picture, meta2), Duration: defaultH264FrameDuration},
+	})
+}
+
+func TestH264NextSample_ReadErrorAfterPicture(t *testing.T) {
+	sc := []byte{0, 0, 0, 1}
+	first := []byte{0x65, 0x88, 0x11}
+	second := []byte{0x65, 0x44, 0x22}
+	tooLarge := []byte{0xff, 0xff, 0xff, 0xff}
+
+	stream := concat(lengthPrefix(first), lengthPrefix(second), tooLarge)
+	p := newH264Provider(t, stream, H26xStreamingFormatLengthPrefixed)
+
+	s, err := p.NextSample(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, concat(sc, first, sc, second), s.Data)
+	require.Equal(t, defaultH264FrameDuration, s.Duration)
+
+	_, err = p.NextSample(context.Background())
+	require.ErrorIs(t, err, ErrNALTooLarge)
+}
+
+// ---------------------------------------------------------------------------
 // Test helpers
 // ---------------------------------------------------------------------------
 
@@ -643,4 +791,40 @@ func buildH265PacketTrailerSEI(meta FrameMetadata) []byte {
 	nal = append(nal, 0x05, byte(len(userData)))
 	nal = append(nal, userData...)
 	return nal
+}
+
+// newH264Provider builds a bound provider reading H264 in the given format.
+func newH264Provider(t *testing.T, stream []byte, format H26xStreamingFormat) *ReaderSampleProvider {
+	t.Helper()
+
+	p := &ReaderSampleProvider{
+		Mime:                webrtc.MimeTypeH264,
+		reader:              io.NopCloser(bytes.NewReader(stream)),
+		h26xStreamingFormat: format,
+	}
+	require.NoError(t, p.OnBind())
+	return p
+}
+
+// requireH264Samples reads the provider to the end and compares all samples.
+func requireH264Samples(t *testing.T, p *ReaderSampleProvider, want []media.Sample) {
+	t.Helper()
+
+	var got []media.Sample
+	for {
+		s, err := p.NextSample(context.Background())
+		if err == io.EOF {
+			break
+		}
+		require.NoError(t, err)
+		got = append(got, s)
+	}
+	require.Equal(t, want, got)
+}
+
+// buildH264PacketTrailerSEI builds an SEI NAL (type 6) containing a
+// user_data_unregistered message with the LKTS UUID and an LKTS packet trailer.
+func buildH264PacketTrailerSEI(meta FrameMetadata) []byte {
+	userData := append(packetTrailerSEIUUID[:], appendPacketTrailer(nil, meta)...)
+	return append([]byte{0x06, 0x05, byte(len(userData))}, userData...)
 }
