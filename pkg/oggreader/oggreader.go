@@ -7,6 +7,7 @@ import (
 )
 
 const (
+	pageHeaderTypeContinuedPacket   = 0x01
 	pageHeaderTypeBeginningOfStream = 0x02
 	pageHeaderSignature             = "OggS"
 
@@ -94,8 +95,8 @@ func newWith(in io.Reader, doChecksum bool) (*OggReader, *OggHeader, error) {
 		return nil, nil, err
 	}
 
-	// ignore
-	_, _ = reader.readPage()
+	// ignore the tags, they can span several pages
+	_, _ = reader.ReadPacket()
 
 	return reader, header, nil
 }
@@ -205,42 +206,46 @@ func (o *OggReader) readPage() (*OggPage, error) {
 // Pages can contain up to a second of audio data, which is much too large for an RTP packet.
 // Instead of returning the entire page, this will return one sample at a time.
 func (o *OggReader) ReadPacket() ([]byte, error) {
-	page := o.page
-	if page == nil {
-		var err error
-		o.page, err = o.readPage()
-		if err != nil {
-			return nil, err
-		}
-
-		page = o.page
-		o.offset = 0
-		o.segment = 0
-	}
-
-	// Calculate the size of the packet
-	packetSize := 0
+	packet := []byte{}
 	for {
-		segmentSize := page.segmentsTable[o.segment]
-		packetSize += int(segmentSize)
+		if o.page == nil {
+			page, err := o.readPage()
+			if err != nil {
+				return nil, err
+			}
 
-		o.segment++
-		if o.segment == uint8(len(page.segmentsTable)) {
-			o.page = nil
-			break
+			o.page = page
+			o.offset = 0
+			o.segment = 0
+
+			if page.headerType&pageHeaderTypeContinuedPacket == 0 {
+				// The rest of an unfinished packet is missing, drop what was read of it
+				packet = packet[:0]
+			}
 		}
 
-		if segmentSize != 255 {
-			break
+		// Calculate the size of the packet on this page
+		size := 0
+		finished := false
+		for !finished && int(o.segment) < len(o.page.segmentsTable) {
+			segmentSize := o.page.segmentsTable[o.segment]
+			size += int(segmentSize)
+			finished = segmentSize != 255
+			o.segment++
+		}
+
+		packet = append(packet, o.page.payload[o.offset:o.offset+size]...)
+		o.offset += size
+
+		if int(o.segment) == len(o.page.segmentsTable) {
+			o.page = nil
+		}
+
+		// A packet that ends the page with a segment of 255 bytes continues on the next page
+		if finished {
+			return packet, nil
 		}
 	}
-
-	// Read the packet
-	packet := make([]byte, packetSize)
-	copy(packet, page.payload[o.offset:o.offset+packetSize])
-	o.offset += packetSize
-
-	return packet, nil
 }
 
 func generateChecksumTable() *[256]uint32 {
