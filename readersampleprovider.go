@@ -99,6 +99,8 @@ type ReaderSampleProvider struct {
 	// NAL or read error that ended the previous picture, returned by the next read
 	h264PendingNAL *h264reader.NAL
 	h264PendingErr error
+	// publish each picture at its slice instead of at the next picture's start
+	h264SingleSliceFlush bool
 
 	// for h265
 	h265reader *h265reader.H265Reader
@@ -163,6 +165,21 @@ func readerTrackWithWavReader(wr *wavReader) func(provider *ReaderSampleProvider
 func ReaderTrackWithPacketTrailer(enabled bool) func(provider *ReaderSampleProvider) {
 	return func(provider *ReaderSampleProvider) {
 		provider.appendPacketTrailer = enabled
+	}
+}
+
+// ReaderTrackWithH264SingleSliceFlush publishes each H264 picture as soon as its
+// slice arrives, instead of waiting for the next NAL to show that the picture is
+// complete. On a live source that wait holds every picture for up to a full frame
+// period, and the last picture before a pause for as long as the pause lasts.
+// Annex-B input still waits for the next start code, which ends the slice.
+//
+// Enable this only for streams carrying one slice per picture, which is what
+// hardware encoders typically emit. With multiple slices per picture, each
+// slice is published as its own sample.
+func ReaderTrackWithH264SingleSliceFlush(enabled bool) func(provider *ReaderSampleProvider) {
+	return func(provider *ReaderSampleProvider) {
+		provider.h264SingleSliceFlush = enabled
 	}
 }
 
@@ -395,9 +412,10 @@ func (p *ReaderSampleProvider) NextSample(ctx context.Context) (media.Sample, er
 		}
 
 		// Collect the remaining slices, the whole picture lasts one frame.
+		// With one slice per picture this NAL is the whole picture.
 		var builder h265AccessUnitBuilder
 		builder.Append(nal.Data)
-		for {
+		for !p.h264SingleSliceFlush {
 			nal, err = p.nextH264NAL()
 			if err != nil {
 				// Return the picture now and the error on the next call.

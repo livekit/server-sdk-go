@@ -720,6 +720,55 @@ func TestH264NextSample_ReadErrorAfterPicture(t *testing.T) {
 	require.ErrorIs(t, err, ErrNALTooLarge)
 }
 
+// Without this option a picture is only published once the next NAL arrives, so
+// on a live feed that pauses the last picture is held until the feed resumes.
+func TestH264NextSample_SingleSliceFlushPublishesWithoutLookahead(t *testing.T) {
+	sps := []byte{0x67, 0x42}
+	slice := []byte{0x65, 0x88, 0x11}
+
+	pipeReader, pipeWriter := io.Pipe()
+	defer pipeWriter.Close()
+
+	p := &ReaderSampleProvider{
+		Mime:                webrtc.MimeTypeH264,
+		reader:              pipeReader,
+		h26xStreamingFormat: H26xStreamingFormatLengthPrefixed,
+	}
+	ReaderTrackWithH264SingleSliceFlush(true)(p)
+	require.NoError(t, p.OnBind())
+
+	// One picture, and nothing after it: the next one has not been encoded yet.
+	go func() {
+		_, _ = pipeWriter.Write(concat(lengthPrefix(sps), lengthPrefix(slice)))
+	}()
+
+	type result struct {
+		sample media.Sample
+		err    error
+	}
+	samples := make(chan result, 2)
+	go func() {
+		for range 2 {
+			sample, err := p.NextSample(context.Background())
+			samples <- result{sample, err}
+		}
+	}()
+
+	timeout := time.After(2 * time.Second)
+	for _, want := range []media.Sample{
+		{Data: sps},
+		{Data: slice, Duration: defaultH264FrameDuration},
+	} {
+		select {
+		case <-timeout:
+			t.Fatal("timed out: the picture was held waiting for the next one")
+		case got := <-samples:
+			require.NoError(t, got.err)
+			require.Equal(t, want, got.sample)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Test helpers
 // ---------------------------------------------------------------------------
