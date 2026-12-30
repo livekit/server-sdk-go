@@ -1,6 +1,7 @@
 package oggreader
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -12,6 +13,7 @@ const (
 	pageHeaderSignature             = "OggS"
 
 	idPageSignature = "OpusHead"
+	tagsSignature   = "OpusTags"
 
 	pageHeaderLen       = 27
 	idPagePayloadLength = 19
@@ -42,6 +44,8 @@ type OggReader struct {
 
 	serial uint32 // stream and number of the last page, to notice a missing page
 	index  uint32
+
+	first []byte // audio packet read while looking for the tags
 
 	checksumTable *[256]uint32
 	doChecksum    bool
@@ -99,7 +103,10 @@ func newWith(in io.Reader, doChecksum bool) (*OggReader, *OggHeader, error) {
 	}
 
 	// ignore the tags, they can span several pages
-	_, _ = reader.ReadPacket()
+	// If a page of them is missing, this is already the first audio packet, keep it
+	if packet, _ := reader.ReadPacket(); !bytes.HasPrefix(packet, []byte(tagsSignature)) {
+		reader.first = packet
+	}
 
 	return reader, header, nil
 }
@@ -209,6 +216,12 @@ func (o *OggReader) readPage() (*OggPage, error) {
 // Pages can contain up to a second of audio data, which is much too large for an RTP packet.
 // Instead of returning the entire page, this will return one sample at a time.
 func (o *OggReader) ReadPacket() ([]byte, error) {
+	if len(o.first) > 0 {
+		packet := o.first
+		o.first = nil
+		return packet, nil
+	}
+
 	packet := []byte{}
 	skip := false
 	for {

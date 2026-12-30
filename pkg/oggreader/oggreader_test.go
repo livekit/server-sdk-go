@@ -138,6 +138,23 @@ func TestTagsSpanSeveralPages(t *testing.T) {
 	}, [][]byte{small}, io.EOF)
 }
 
+func TestTagsPageMissing(t *testing.T) {
+	tags := append([]byte("OpusTags"), make([]byte, 602)...)
+	small := testPacket(100)
+
+	for missing := 1; missing <= 3; missing++ {
+		pages := [][]byte{
+			idPage(),
+			oggPage(0, []byte{255}, tags[:255]),
+			oggPage(continuedPacket, []byte{255}, tags[255:510]),
+			oggPage(continuedPacket, []byte{100}, tags[510:]),
+			oggPage(0, []byte{100, 50}, small, small[:50]),
+		}
+		pages[missing] = nil
+		requirePackets(t, pages, [][]byte{small, small[:50]}, io.EOF)
+	}
+}
+
 // requirePackets numbers the pages, a nil page is a missing one
 func requirePackets(t *testing.T, pages, want [][]byte, wantErr error) {
 	t.Helper()
