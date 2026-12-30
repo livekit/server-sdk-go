@@ -98,6 +98,7 @@ func (p *RemoteParticipant) addSubscribedMediaTrack(
 	track *webrtc.TrackRemote,
 	trackSID string,
 	receiver *webrtc.RTPReceiver,
+	subscribed trackSubscribedHandler,
 ) {
 	pub := p.getPublication(trackSID)
 	if pub == nil {
@@ -107,7 +108,7 @@ func (p *RemoteParticipant) addSubscribedMediaTrack(
 			for time.Since(start) < 5*time.Second {
 				pub := p.getPublication(trackSID)
 				if pub != nil {
-					p.addSubscribedMediaTrack(track, trackSID, receiver)
+					p.addSubscribedMediaTrack(track, trackSID, receiver, nil)
 					return
 				}
 				time.Sleep(50 * time.Millisecond)
@@ -126,7 +127,10 @@ func (p *RemoteParticipant) addSubscribedMediaTrack(
 		"kind", pub.kind.Load(),
 	)
 	p.Callback.OnTrackSubscribed(track, pub, p)
-	p.roomCallback.OnTrackSubscribed(track, pub, p)
+	if subscribed == nil {
+		subscribed = p.roomCallback.OnTrackSubscribed
+	}
+	subscribed(track, pub, p)
 }
 
 func (p *RemoteParticipant) getPublication(trackSID string) *RemoteTrackPublication {
