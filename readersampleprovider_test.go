@@ -769,6 +769,41 @@ func TestH264NextSample_SingleSliceFlushPublishesWithoutLookahead(t *testing.T) 
 	}
 }
 
+func TestH264NextSample_SingleSliceFlushKeepsDataPartitionsTogether(t *testing.T) {
+	sc := []byte{0, 0, 0, 1}
+	partA := []byte{0x42, 0x88, 0x01}
+	partB := []byte{0x43, 0x88, 0x02}
+	partC := []byte{0x44, 0x88, 0x03}
+	slice := []byte{0x41, 0x9a, 0x44}
+	sliceMB40 := []byte{0x41, 0x05, 0x25, 0x55}
+
+	var annexB, lengthPrefixed []byte
+	for _, nal := range [][]byte{partA, partB, partC, slice, sliceMB40, partA, partB, partC} {
+		annexB = concat(annexB, sc, nal)
+		lengthPrefixed = concat(lengthPrefixed, lengthPrefix(nal))
+	}
+
+	// Only the partitions are collected, ordinary slices still leave one by one.
+	partitions := media.Sample{Data: concat(sc, partA, sc, partB, sc, partC), Duration: defaultH264FrameDuration}
+	want := []media.Sample{
+		partitions,
+		{Data: slice, Duration: defaultH264FrameDuration},
+		{Data: sliceMB40, Duration: defaultH264FrameDuration},
+		partitions,
+	}
+
+	t.Run("annexb", func(t *testing.T) {
+		p := newH264Provider(t, annexB, H26xStreamingFormatAnnexB)
+		ReaderTrackWithH264SingleSliceFlush(true)(p)
+		requireH264Samples(t, p, want)
+	})
+	t.Run("length prefixed", func(t *testing.T) {
+		p := newH264Provider(t, lengthPrefixed, H26xStreamingFormatLengthPrefixed)
+		ReaderTrackWithH264SingleSliceFlush(true)(p)
+		requireH264Samples(t, p, want)
+	})
+}
+
 // ---------------------------------------------------------------------------
 // Test helpers
 // ---------------------------------------------------------------------------

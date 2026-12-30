@@ -173,6 +173,8 @@ func ReaderTrackWithPacketTrailer(enabled bool) func(provider *ReaderSampleProvi
 // complete. On a live source that wait holds every picture for up to a full frame
 // period, and the last picture before a pause for as long as the pause lasts.
 // Annex-B input still waits for the next start code, which ends the slice.
+// A picture that starts with data partition A still waits for the next picture,
+// so that its partitions stay in one sample.
 //
 // Enable this only for streams carrying one slice per picture, which is what
 // hardware encoders typically emit. With multiple slices per picture, each
@@ -413,9 +415,11 @@ func (p *ReaderSampleProvider) NextSample(ctx context.Context) (media.Sample, er
 
 		// Collect the remaining slices, the whole picture lasts one frame.
 		// With one slice per picture this NAL is the whole picture.
+		// Data partitions of one slice are separate NALs, so partition A always waits.
 		var builder h265AccessUnitBuilder
 		builder.Append(nal.Data)
-		for !p.h264SingleSliceFlush {
+		wait := !p.h264SingleSliceFlush || nal.UnitType == h264reader.NalUnitTypeCodedSliceDataPartitionA
+		for wait {
 			nal, err = p.nextH264NAL()
 			if err != nil {
 				// Return the picture now and the error on the next call.
