@@ -160,6 +160,10 @@ type RTCEngine struct {
 
 	onClose     []func()
 	onCloseLock sync.Mutex
+	// closers run at Close like onClose, but each can be removed once it's no longer needed,
+	// so short-lived objects such as stream writers don't accumulate for the room's lifetime.
+	// They're keyed by the object that registered, which removes itself by the same key.
+	closers map[any]func()
 
 	*connectionManager
 }
@@ -382,6 +386,29 @@ func (e *RTCEngine) OnClose(onClose func()) {
 	e.onCloseLock.Unlock()
 }
 
+// addCloser registers fn under key to run when the engine closes. If the engine has already
+// closed it registers nothing and returns false, and the caller closes the object itself: Close
+// may already have run the closers.
+func (e *RTCEngine) addCloser(key any, fn func()) bool {
+	e.onCloseLock.Lock()
+	defer e.onCloseLock.Unlock()
+	if e.closed.Load() {
+		return false
+	}
+	if e.closers == nil {
+		e.closers = make(map[any]func())
+	}
+	e.closers[key] = fn
+	return true
+}
+
+// removeCloser unregisters the closer added under key, if there is one.
+func (e *RTCEngine) removeCloser(key any) {
+	e.onCloseLock.Lock()
+	delete(e.closers, key)
+	e.onCloseLock.Unlock()
+}
+
 func (e *RTCEngine) Close() {
 	if !e.closed.CompareAndSwap(false, true) {
 		return
@@ -403,6 +430,10 @@ func (e *RTCEngine) Close() {
 		e.onCloseLock.Lock()
 		onClose := e.onClose
 		e.onClose = []func(){}
+		for _, closer := range e.closers {
+			onClose = append(onClose, closer)
+		}
+		e.closers = nil
 		e.onCloseLock.Unlock()
 
 		for _, onCloseHandler := range onClose {
