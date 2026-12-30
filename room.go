@@ -882,7 +882,7 @@ func (r *Room) cleanup() {
 	r.byteStreamHandlers.Clear()
 	r.byteStreamReaders.Range(func(key, value any) bool {
 		if reader, ok := value.(*ByteStreamReader); ok {
-			reader.close()
+			reader.close(nil)
 		}
 		return true
 	})
@@ -891,7 +891,7 @@ func (r *Room) cleanup() {
 	r.textStreamHandlers.Clear()
 	r.textStreamReaders.Range(func(key, value any) bool {
 		if reader, ok := value.(*TextStreamReader); ok {
-			reader.close()
+			reader.close(nil)
 		}
 		return true
 	})
@@ -1611,6 +1611,10 @@ func (r *Room) OnStreamChunk(streamChunk *livekit.DataStream_Chunk) {
 
 func (r *Room) OnStreamTrailer(streamTrailer *livekit.DataStream_Trailer) {
 	streamId := streamTrailer.StreamId
+	var err error
+	if reason := streamTrailer.GetReason(); reason != "" {
+		err = fmt.Errorf("%w: %s", ErrStreamInterrupted, reason)
+	}
 
 	byteStreamReader, ok := r.byteStreamReaders.Load(streamId)
 	if ok {
@@ -1618,7 +1622,7 @@ func (r *Room) OnStreamTrailer(streamTrailer *livekit.DataStream_Trailer) {
 		for k, v := range streamTrailer.Attributes {
 			reader.Info.Attributes[k] = v
 		}
-		reader.close()
+		reader.close(err)
 		r.byteStreamReaders.Delete(streamId)
 	}
 
@@ -1628,7 +1632,7 @@ func (r *Room) OnStreamTrailer(streamTrailer *livekit.DataStream_Trailer) {
 		for k, v := range streamTrailer.Attributes {
 			reader.Info.Attributes[k] = v
 		}
-		reader.close()
+		reader.close(err)
 		r.textStreamReaders.Delete(streamId)
 	}
 }
