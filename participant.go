@@ -89,6 +89,16 @@ func (p *baseParticipant) SID() string {
 	return p.sid
 }
 
+// joinedAtMs returns when the participant joined, in milliseconds, or 0 if unknown.
+func (p *baseParticipant) joinedAtMs() int64 {
+	p.lock.RLock()
+	defer p.lock.RUnlock()
+	if p.info == nil {
+		return 0
+	}
+	return joinedAtMs(p.info)
+}
+
 func (p *baseParticipant) Identity() string {
 	p.lock.RLock()
 	defer p.lock.RUnlock()
@@ -226,11 +236,19 @@ func attributeChanges(old, cur map[string]string) map[string]string {
 }
 
 func (p *baseParticipant) updateInfo(pi *livekit.ParticipantInfo, participant Participant) bool {
+	ok, events := p.updateInfoEvents(pi, participant)
+	runEvents(events)
+	return ok
+}
+
+// updateInfoEvents applies pi and returns the callbacks that report the change, for the caller to
+// run, and whether pi was applied.
+func (p *baseParticipant) updateInfoEvents(pi *livekit.ParticipantInfo, participant Participant) (bool, []func()) {
 	p.lock.Lock()
 	if p.info != nil && p.info.Version > pi.Version && p.sid == pi.Sid {
 		// already updated with a later version
 		p.lock.Unlock()
-		return false
+		return false, nil
 	}
 	p.info = pi
 	p.identity = pi.Identity
@@ -243,15 +261,26 @@ func (p *baseParticipant) updateInfo(pi *livekit.ParticipantInfo, participant Pa
 	p.attributes = maps.Clone(pi.Attributes)
 	p.lock.Unlock()
 
+	var events []func()
 	if metaChanged {
-		p.Callback.OnMetadataChanged(oldMetadata, participant)
-		p.roomCallback.OnMetadataChanged(oldMetadata, participant)
+		events = append(events, func() {
+			p.Callback.OnMetadataChanged(oldMetadata, participant)
+			p.roomCallback.OnMetadataChanged(oldMetadata, participant)
+		})
 	}
 	if len(attrsChanges) != 0 {
-		p.Callback.OnAttributesChanged(attrsChanges, participant)
-		p.roomCallback.OnAttributesChanged(attrsChanges, participant)
+		events = append(events, func() {
+			p.Callback.OnAttributesChanged(attrsChanges, participant)
+			p.roomCallback.OnAttributesChanged(attrsChanges, participant)
+		})
 	}
-	return true
+	return true, events
+}
+
+func runEvents(events []func()) {
+	for _, event := range events {
+		event()
+	}
 }
 
 func (p *baseParticipant) addPublication(publication TrackPublication) {

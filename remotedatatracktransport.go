@@ -34,26 +34,58 @@ func (t *remoteDataTrackTransport) SendUpdateSubscription(req *livekit.UpdateDat
 	return t.room.engine.SendUpdateDataSubscription(req)
 }
 
-// OnTrackPublished runs the callbacks on the signal goroutine, as for media tracks, so they must
-// not block. In particular, Subscribe waits on a signal response and must not be called inline.
+// The data track callbacks run in order with the publisher identity's participant callbacks, after
+// the connect for the participant that published the track, so they're off the signal goroutine.
+
+// OnTrackPublished reports a newly published track.
 func (t *remoteDataTrackTransport) OnTrackPublished(track *datatrack.RemoteTrack) {
 	rp := t.room.GetParticipantByIdentity(track.PublisherIdentity())
 	if rp != nil {
 		t.publishers.Store(track, rp)
 	}
-	if rp != nil {
-		rp.Callback.OnDataTrackPublished(track, rp)
-	}
-	t.room.callback.OnDataTrackPublished(track, rp)
+	t.room.queueDataTrackEvent(track.PublisherIdentity(), track.Info().SID, rp, func() {
+		if rp != nil {
+			rp.Callback.OnDataTrackPublished(track, rp)
+		}
+		t.room.callback.OnDataTrackPublished(track, rp)
+	})
 }
 
+// OnTrackUnpublished reports the track against the participant that published it, which after a
+// rejoin under the same identity isn't the identity's current participant. That participant is
+// looked up by SID, so after a full reconnect, which re-adds each participant as a new object under
+// the same SID, it's the current object.
 func (t *remoteDataTrackTransport) OnTrackUnpublished(track *datatrack.RemoteTrack) {
-	rp := t.room.GetParticipantByIdentity(track.PublisherIdentity())
-	if publisher, ok := t.publishers.LoadAndDelete(track); ok && rp == nil {
+	var rp *RemoteParticipant
+	if publisher, ok := t.publishers.LoadAndDelete(track); ok {
 		rp = publisher.(*RemoteParticipant)
+		if current := t.room.GetParticipantBySID(rp.SID()); current != nil {
+			rp = current
+		}
+	} else {
+		rp = t.room.GetParticipantByIdentity(track.PublisherIdentity())
 	}
-	if rp != nil {
-		rp.Callback.OnDataTrackUnpublished(track, rp)
+	t.room.queueDataTrackEvent(track.PublisherIdentity(), track.Info().SID, rp, func() {
+		if rp != nil {
+			rp.Callback.OnDataTrackUnpublished(track, rp)
+		}
+		t.room.callback.OnDataTrackUnpublished(track, rp)
+	})
+}
+
+// OnTrackReassigned reports a track carried over to a new participant, after its publisher rejoined
+// under the same identity, as published by that participant. The track is the same RemoteTrack and
+// keeps its subscriptions. A reassignment within one participant reports nothing.
+func (t *remoteDataTrackTransport) OnTrackReassigned(track *datatrack.RemoteTrack) {
+	rp := t.room.GetParticipantByIdentity(track.PublisherIdentity())
+	if rp == nil {
+		return
 	}
-	t.room.callback.OnDataTrackUnpublished(track, rp)
+	if previous, ok := t.publishers.Swap(track, rp); ok && previous.(*RemoteParticipant) == rp {
+		return
+	}
+	t.room.queueDataTrackEvent(track.PublisherIdentity(), track.Info().SID, rp, func() {
+		rp.Callback.OnDataTrackPublished(track, rp)
+		t.room.callback.OnDataTrackPublished(track, rp)
+	})
 }

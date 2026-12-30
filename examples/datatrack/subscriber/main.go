@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/livekit/protocol/logger"
@@ -42,9 +43,7 @@ func run(ctx context.Context, cmd *cli.Command) error {
 	// Subscribe to any published data tracks
 	callback := &lksdk.RoomCallback{
 		ParticipantCallback: lksdk.ParticipantCallback{
-			OnDataTrackPublished: func(track *datatrack.RemoteTrack, rp *lksdk.RemoteParticipant) {
-				go subscribe(ctx, track)
-			},
+			OnDataTrackPublished: subscribeOnce(ctx, subscribe),
 		},
 	}
 
@@ -61,6 +60,21 @@ func run(ctx context.Context, cmd *cli.Command) error {
 
 	<-ctx.Done()
 	return nil
+}
+
+// A rejoining publisher can announce the same RemoteTrack with a new SID.
+// The existing reader continues receiving frames across that change.
+func subscribeOnce(ctx context.Context, read func(context.Context, *datatrack.RemoteTrack)) func(*datatrack.RemoteTrack, *lksdk.RemoteParticipant) {
+	var readers sync.Map
+	return func(track *datatrack.RemoteTrack, _ *lksdk.RemoteParticipant) {
+		if _, loaded := readers.LoadOrStore(track, struct{}{}); loaded {
+			return
+		}
+		go func() {
+			defer readers.Delete(track)
+			read(ctx, track)
+		}()
+	}
 }
 
 // subscribe subscribes to the given data track and logs received frames.
