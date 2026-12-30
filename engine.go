@@ -320,11 +320,22 @@ func (e *RTCEngine) join(
 			addTrackRequests,
 			publisherOffer,
 		)
+		joinTimedOut := joinCtx.Err()
 		joinCtxCancel()
 		if err != nil {
 			e.log.Infow("signal transport join failed", "error", err, "attempt", attempt, "connParams", connParams)
 
-			validateCtx, validateCtxCancel := context.WithTimeout(context.Background(), attempt.validateTimeout)
+			if joinTimedOut != nil {
+				// The attempt used its connect timeout (or the caller's deadline): report that, rather
+				// than spend more time checking the URL.
+				errorToReport = fmt.Errorf("%w: %w", ErrCannotConnectSignal, err)
+				e.cleanupConnection()
+				cleanupPublish()
+				continue
+			}
+
+			// Bounded by the attempt's context too, so the caller's deadline holds.
+			validateCtx, validateCtxCancel := context.WithTimeout(attempt.ctx, attempt.validateTimeout)
 			verr := e.validate(
 				validateCtx,
 				attempt.region.Url,
@@ -355,7 +366,7 @@ func (e *RTCEngine) join(
 		if deadline, ok := joinCtx.Deadline(); ok {
 			timeout = max(0, time.Until(deadline))
 		}
-		if err = e.waitUntilConnected(timeout); err != nil {
+		if err = e.waitUntilConnected(attempt.ctx, timeout); err != nil {
 			e.cleanupConnection()
 			errorToReport = err
 			cleanupPublish()
@@ -767,8 +778,9 @@ func (e *RTCEngine) GetDataChannelSub(kind livekit.DataPacket_Kind) *webrtc.Data
 	return e.lossyDCSub
 }
 
-func (e *RTCEngine) waitUntilConnected(timeout time.Duration) error {
-	return waitUntilConnected(context.Background(), timeout, func() bool {
+// waitUntilConnected waits for the peer connection, giving up at timeout or when ctx ends.
+func (e *RTCEngine) waitUntilConnected(ctx context.Context, timeout time.Duration) error {
+	return waitUntilConnected(ctx, timeout, func() bool {
 		return e.IsConnected()
 	})
 }
@@ -1150,7 +1162,7 @@ func (e *RTCEngine) resumeConnection() error {
 		if deadline, ok := resumeCtx.Deadline(); ok {
 			timeout = max(0, time.Until(deadline))
 		}
-		if err = e.waitUntilConnected(timeout); err != nil {
+		if err = e.waitUntilConnected(attempt.ctx, timeout); err != nil {
 			e.log.Infow("waiting for connection establishment failed in resume", "error", err, "attempt", attempt, "connParams", connParams, "timeout", timeout)
 			return err
 		}
