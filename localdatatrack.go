@@ -32,7 +32,7 @@ type localDataTrackTransport struct {
 }
 
 func (t localDataTrackTransport) SendPublishRequest(ctx context.Context, req *livekit.PublishDataTrackRequest) error {
-	if err := t.engine.ensurePublisherConnected(ctx, true); err != nil {
+	if err := t.engine.ensurePublisherConnected(ctx, t.engine.dataTrackChannelReady); err != nil {
 		return err
 	}
 	return t.engine.SendPublishDataTrack(req)
