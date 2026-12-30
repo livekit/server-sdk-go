@@ -50,6 +50,7 @@ type signalTransportWebSocket struct {
 
 	conn            atomic.Pointer[websocket.Conn]
 	lock            sync.Mutex
+	writeLock       sync.Mutex
 	isStarted       atomic.Bool
 	pendingResponse proto.Message // only for old servers which do not send ReconnectResponse
 	readerClosedCh  chan struct{}
@@ -66,11 +67,16 @@ func (s *signalTransportWebSocket) SetLogger(l logger.Logger) {
 }
 
 func (s *signalTransportWebSocket) Start() {
+	s.lock.Lock()
 	if s.isStarted.Swap(true) {
+		s.lock.Unlock()
 		return
 	}
 	s.readerClosedCh = make(chan struct{})
-	go s.readWorker(s.readerClosedCh)
+	readerClosedCh := s.readerClosedCh
+	s.lock.Unlock()
+
+	go s.readWorker(readerClosedCh)
 }
 
 func (s *signalTransportWebSocket) IsStarted() bool {
@@ -78,8 +84,11 @@ func (s *signalTransportWebSocket) IsStarted() bool {
 }
 
 func (s *signalTransportWebSocket) Close() {
-	isStarted := s.IsStarted()
+	s.lock.Lock()
+	isStarted := s.isStarted.Load()
 	readerClosedCh := s.readerClosedCh
+	s.lock.Unlock()
+
 	conn := s.websocketConn()
 	if conn != nil {
 		_ = conn.Close()
@@ -171,8 +180,12 @@ func (s *signalTransportWebSocket) SendMessage(msg proto.Message) error {
 		return err
 	}
 
-	s.lock.Lock()
-	defer s.lock.Unlock()
+	// Serialize writes with their own lock, never s.lock: a write to a stalled
+	// peer blocks until the peer reads or the connection fails, and Close must
+	// stay able to close the connection (within a resume's deadline) to
+	// interrupt it. Close only needs s.lock for its brief state snapshot.
+	s.writeLock.Lock()
+	defer s.writeLock.Unlock()
 	return conn.WriteMessage(websocket.BinaryMessage, payload)
 }
 
