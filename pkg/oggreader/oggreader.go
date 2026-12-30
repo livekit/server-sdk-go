@@ -1,16 +1,19 @@
 package oggreader
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"io"
 )
 
 const (
+	pageHeaderTypeContinuedPacket   = 0x01
 	pageHeaderTypeBeginningOfStream = 0x02
 	pageHeaderSignature             = "OggS"
 
 	idPageSignature = "OpusHead"
+	tagsSignature   = "OpusTags"
 
 	pageHeaderLen       = 27
 	idPagePayloadLength = 19
@@ -38,6 +41,11 @@ type OggReader struct {
 	page    *OggPage // current page
 	segment uint8
 	offset  int
+
+	serial uint32 // stream and number of the last page, to notice a missing page
+	index  uint32
+
+	first []byte // audio packet read while looking for the tags
 
 	checksumTable *[256]uint32
 	doChecksum    bool
@@ -94,8 +102,11 @@ func newWith(in io.Reader, doChecksum bool) (*OggReader, *OggHeader, error) {
 		return nil, nil, err
 	}
 
-	// ignore
-	_, _ = reader.readPage()
+	// ignore the tags, they can span several pages
+	// If a page of them is missing, this is already the first audio packet, keep it
+	if packet, _ := reader.ReadPacket(); !bytes.HasPrefix(packet, []byte(tagsSignature)) {
+		reader.first = packet
+	}
 
 	return reader, header, nil
 }
@@ -205,42 +216,65 @@ func (o *OggReader) readPage() (*OggPage, error) {
 // Pages can contain up to a second of audio data, which is much too large for an RTP packet.
 // Instead of returning the entire page, this will return one sample at a time.
 func (o *OggReader) ReadPacket() ([]byte, error) {
-	page := o.page
-	if page == nil {
-		var err error
-		o.page, err = o.readPage()
-		if err != nil {
-			return nil, err
-		}
-
-		page = o.page
-		o.offset = 0
-		o.segment = 0
+	if len(o.first) > 0 {
+		packet := o.first
+		o.first = nil
+		return packet, nil
 	}
 
-	// Calculate the size of the packet
-	packetSize := 0
+	packet := []byte{}
+	skip := false
 	for {
-		segmentSize := page.segmentsTable[o.segment]
-		packetSize += int(segmentSize)
+		if o.page == nil {
+			page, err := o.readPage()
+			if err != nil {
+				return nil, err
+			}
 
-		o.segment++
-		if o.segment == uint8(len(page.segmentsTable)) {
-			o.page = nil
-			break
+			o.page = page
+			o.offset = 0
+			o.segment = 0
+
+			continued := page.headerType&pageHeaderTypeContinuedPacket != 0
+			consecutive := page.serial == o.serial && page.index == o.index+1
+			o.serial, o.index = page.serial, page.index
+
+			if !continued || !consecutive {
+				// The rest of an unfinished packet is missing, drop what was read of it
+				packet = packet[:0]
+				// After a missing page, the rest of a packet is of no use either
+				skip = continued
+			}
 		}
 
-		if segmentSize != 255 {
-			break
+		// Calculate the size of the packet on this page
+		size := 0
+		finished := false
+		for !finished && int(o.segment) < len(o.page.segmentsTable) {
+			segmentSize := o.page.segmentsTable[o.segment]
+			size += int(segmentSize)
+			finished = segmentSize != 255
+			o.segment++
+		}
+
+		packet = append(packet, o.page.payload[o.offset:o.offset+size]...)
+		o.offset += size
+
+		if int(o.segment) == len(o.page.segmentsTable) {
+			o.page = nil
+		}
+
+		if skip {
+			packet = packet[:0]
+			skip = !finished
+			continue
+		}
+
+		// A packet that ends the page with a segment of 255 bytes continues on the next page
+		if finished {
+			return packet, nil
 		}
 	}
-
-	// Read the packet
-	packet := make([]byte, packetSize)
-	copy(packet, page.payload[o.offset:o.offset+packetSize])
-	o.offset += packetSize
-
-	return packet, nil
 }
 
 func generateChecksumTable() *[256]uint32 {
