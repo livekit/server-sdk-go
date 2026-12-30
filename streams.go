@@ -56,6 +56,9 @@ const (
 //   - TotalSize is the total size of the stream, optional but calculated internally for SendText if not provided
 //   - Attributes are any additional attributes of the stream
 //   - OnProgress is a callback function that will be called when the stream is being written
+//   - OnComplete runs asynchronously once the stream closes, with the first local error
+//     or nil. It can run before StreamText or SendText returns. It reports the sender's
+//     result. SendText reports the text stream's result, and attachments are separate streams.
 //   - Attachments is the list of file paths to attach to the stream, optional
 //   - AttachedStreamIds is the list of stream ids that are attached to this stream, mapped by index to attachments, optional, generated if not provided
 type StreamTextOptions struct {
@@ -66,6 +69,7 @@ type StreamTextOptions struct {
 	TotalSize             uint64
 	Attributes            map[string]string
 	OnProgress            func(progress float64)
+	OnComplete            func(err error)
 	Attachments           []string
 	AttachedStreamIds     []string
 }
@@ -78,6 +82,8 @@ type StreamTextOptions struct {
 //   - TotalSize is the total size of the stream, optional but calculated internally for SendFile
 //   - Attributes are any additional attributes of the stream
 //   - OnProgress is a callback function that will be called when the stream is being written
+//   - OnComplete runs asynchronously once the stream closes, with the first local error
+//     or nil. It can run before StreamBytes or SendFile returns. It reports the sender's result.
 //   - FileName is the name of the file, optional
 type StreamBytesOptions struct {
 	Topic                 string
@@ -87,6 +93,7 @@ type StreamBytesOptions struct {
 	TotalSize             uint64
 	Attributes            map[string]string
 	OnProgress            func(progress float64)
+	OnComplete            func(err error)
 	FileName              *string
 }
 
@@ -95,7 +102,13 @@ type StreamBytesOptions struct {
 type writeTask struct {
 	chunks [][]byte
 	onDone *func()
+	// started is closed once the worker holds the writer's lock for this task.
+	started chan struct{}
 }
+
+// streamTrailerInterrupted is the trailer reason for a stream that ended before all of its data
+// was sent; an empty reason means an expected end.
+const streamTrailerInterrupted = "interrupted"
 
 type baseStreamWriter[T any] struct {
 	engine                *RTCEngine
@@ -103,27 +116,47 @@ type baseStreamWriter[T any] struct {
 	destinationIdentities []string
 	totalSize             *uint64
 	onProgress            func(progress float64)
+	onComplete            func(err error)
+	headerSent            bool
 
 	chunkIndex   uint64
 	bytesWritten uint64
 	closed       core.Fuse
 	lock         sync.Mutex
+	ended        bool // the trailer has been sent; guarded by lock
+
+	// pendingLock guards the handoff to the worker. Close stops accepting
+	// writes and counts any that have yet to acquire the writer lock.
+	pendingLock sync.Mutex
+	closing     bool
+	pending     int
 
 	writeQueue chan writeTask
+
+	errLock sync.Mutex
+	err     error
 }
 
-func newBaseStreamWriter[T any](engine *RTCEngine, header *protocol.DataStream_Header, streamId string, destinationIdentities []string, totalSize *uint64, onProgress func(progress float64)) *baseStreamWriter[T] {
+func newBaseStreamWriter[T any](engine *RTCEngine, header *protocol.DataStream_Header, streamId string, destinationIdentities []string, totalSize *uint64, onProgress func(progress float64), onComplete func(err error)) *baseStreamWriter[T] {
 	base := &baseStreamWriter[T]{
 		engine:                engine,
 		streamId:              streamId,
 		destinationIdentities: destinationIdentities,
 		totalSize:             totalSize,
 		onProgress:            onProgress,
-		writeQueue:            make(chan writeTask),
+		onComplete:            onComplete,
 	}
 
-	engine.publishStreamHeader(header, destinationIdentities)
+	if engine.closed.Load() {
+		base.Close()
+		return base
+	}
 
+	err := engine.publishStreamHeader(header, destinationIdentities)
+	base.headerSent = err == nil
+	base.setErr(err)
+
+	base.writeQueue = make(chan writeTask)
 	go base.processWriteQueue()
 	return base
 }
@@ -133,23 +166,16 @@ func (w *baseStreamWriter[T]) processWriteQueue() {
 	for {
 		select {
 		case task := <-w.writeQueue:
-			w.writeStreamBytes(task.chunks, task.onDone)
+			w.writeStreamBytes(task)
 		case <-w.closed.Watch():
-			// Drain any pending tasks - close sends a trailer and no data should be sent after that
-			for {
-				select {
-				case <-w.writeQueue:
-				default:
-					return
-				}
-			}
+			return
 		}
 	}
 }
 
-// Write data to the stream, data can be a byte slice or a string
-// depending on the type of the stream writer
-// onDone is a callback function that will be called when the data provided is written to the stream
+// Write queues a string or byte slice and returns once the writer starts processing it.
+// onDone runs for each accepted write, even if it was skipped or failed. A write after
+// Close starts is ignored. Use OnComplete for the final result, including the trailer.
 func (w *baseStreamWriter[T]) Write(data T, onDone *func()) {
 	if w.closed.IsBroken() {
 		return
@@ -159,48 +185,134 @@ func (w *baseStreamWriter[T]) Write(data T, onDone *func()) {
 	switch v := any(data).(type) {
 	case []byte:
 		task = writeTask{
-			chunks: chunkBytes(v),
-			onDone: onDone,
+			chunks:  chunkBytes(v),
+			onDone:  onDone,
+			started: make(chan struct{}),
 		}
 	case string:
 		task = writeTask{
-			chunks: chunkUtf8String(v),
-			onDone: onDone,
+			chunks:  chunkUtf8String(v),
+			onDone:  onDone,
+			started: make(chan struct{}),
 		}
 	default:
 		return
 	}
 
+	// Count accepted writes until the worker holds the writer lock.
+	w.pendingLock.Lock()
+	if w.closing {
+		w.pendingLock.Unlock()
+		return
+	}
+	w.pending++
+	w.pendingLock.Unlock()
+
 	select {
 	case w.writeQueue <- task:
+		<-task.started
 	case <-w.closed.Watch():
+		// Close got ahead of the write and recorded ErrWriteNotSent
+		w.startTask()
+		if onDone != nil {
+			(*onDone)()
+		}
 	}
 }
 
-// Close the stream, this will send a stream trailer to notify the receiver that the stream is closed
+// startTask stops counting an accepted write as pending.
+func (w *baseStreamWriter[T]) startTask() {
+	w.pendingLock.Lock()
+	w.pending--
+	w.pendingLock.Unlock()
+}
+
+// Close waits for the current write and sends the trailer if the header was sent.
+// If a write failed or Close overtook a pending write, the trailer marks the stream as interrupted.
+// Err includes the trailer's send result when Close returns. OnComplete runs asynchronously.
 func (w *baseStreamWriter[T]) Close() {
+	var complete func(error)
 	w.closed.Once(func() {
+		if w.engine.closed.Load() {
+			w.setErr(ErrAborted)
+		}
+		w.pendingLock.Lock()
+		w.closing = true
+		w.pendingLock.Unlock()
 		w.lock.Lock()
-		w.engine.publishStreamTrailer(w.streamId, w.destinationIdentities)
+		if w.engine.closed.Load() {
+			// Shutdown may have started while Close waited for the current write.
+			w.setErr(ErrAborted)
+		}
+		w.pendingLock.Lock()
+		if w.pending > 0 {
+			w.setErr(ErrWriteNotSent)
+		}
+		w.pendingLock.Unlock()
+		w.ended = true
+		if w.headerSent {
+			var reason string
+			if w.Err() != nil {
+				reason = streamTrailerInterrupted
+			}
+			w.setErr(w.engine.publishStreamTrailer(w.streamId, w.destinationIdentities, reason))
+		}
 		w.lock.Unlock()
+		complete, w.onComplete = w.onComplete, nil
 	})
+	// A completion callback may wait for another writer to close, even when
+	// Close was called from a progress callback on that writer.
+	if complete != nil {
+		go complete(w.Err())
+	}
+}
+
+// Err returns the first error recorded by the writer. It includes local send
+// failures, ErrAborted on engine shutdown and ErrWriteNotSent if Close overtakes
+// an accepted write. After an error the writer skips subsequent chunks.
+// Check Err after Close to include the trailer's send result.
+func (w *baseStreamWriter[T]) Err() error {
+	w.errLock.Lock()
+	defer w.errLock.Unlock()
+	return w.err
+}
+
+func (w *baseStreamWriter[T]) setErr(err error) {
+	if err == nil {
+		return
+	}
+	w.errLock.Lock()
+	defer w.errLock.Unlock()
+	if w.err == nil {
+		w.err = err
+	}
 }
 
 // writes a list of chunks to the stream
-func (w *baseStreamWriter[T]) writeStreamBytes(chunks [][]byte, onDone *func()) {
+func (w *baseStreamWriter[T]) writeStreamBytes(task writeTask) {
+	chunks, onDone := task.chunks, task.onDone
 	w.lock.Lock()
+	w.startTask()
+	close(task.started)
 	chunkIndex := w.chunkIndex
 
-	for i := 0; i < len(chunks) && !w.closed.IsBroken(); i++ {
+	for i := 0; i < len(chunks) && !w.ended && w.Err() == nil; i++ {
 		chunk := chunks[i]
 
-		w.engine.waitForBufferStatusLow(protocol.DataPacket_RELIABLE)
+		if err := w.engine.waitForBufferStatusLow(protocol.DataPacket_RELIABLE); err != nil {
+			w.engine.log.Warnw("could not publish stream chunk", err, "streamID", w.streamId)
+			w.setErr(err)
+			break
+		}
 
-		w.engine.publishStreamChunk(&protocol.DataStream_Chunk{
+		if err := w.engine.publishStreamChunk(&protocol.DataStream_Chunk{
 			StreamId:   w.streamId,
 			Content:    chunk,
 			ChunkIndex: chunkIndex,
-		}, w.destinationIdentities)
+		}, w.destinationIdentities); err != nil {
+			w.setErr(err)
+			break
+		}
 
 		w.bytesWritten += uint64(len(chunk))
 		if w.onProgress != nil && w.totalSize != nil {
@@ -226,9 +338,9 @@ type TextStreamWriter struct {
 }
 
 // create a new text stream writer
-func newTextStreamWriter(info TextStreamInfo, header *protocol.DataStream_Header, e *RTCEngine, destinationIdentities []string, onProgress func(progress float64)) *TextStreamWriter {
+func newTextStreamWriter(info TextStreamInfo, header *protocol.DataStream_Header, e *RTCEngine, destinationIdentities []string, onProgress func(progress float64), onComplete func(err error)) *TextStreamWriter {
 	return &TextStreamWriter{
-		baseStreamWriter: newBaseStreamWriter[string](e, header, info.Id, destinationIdentities, info.Size, onProgress),
+		baseStreamWriter: newBaseStreamWriter[string](e, header, info.Id, destinationIdentities, info.Size, onProgress, onComplete),
 		Info:             info,
 	}
 }
@@ -240,9 +352,9 @@ type ByteStreamWriter struct {
 }
 
 // create a new byte stream writer
-func newByteStreamWriter(info ByteStreamInfo, header *protocol.DataStream_Header, e *RTCEngine, destinationIdentities []string, onProgress func(progress float64)) *ByteStreamWriter {
+func newByteStreamWriter(info ByteStreamInfo, header *protocol.DataStream_Header, e *RTCEngine, destinationIdentities []string, onProgress func(progress float64), onComplete func(err error)) *ByteStreamWriter {
 	return &ByteStreamWriter{
-		baseStreamWriter: newBaseStreamWriter[[]byte](e, header, info.Id, destinationIdentities, info.Size, onProgress),
+		baseStreamWriter: newBaseStreamWriter[[]byte](e, header, info.Id, destinationIdentities, info.Size, onProgress, onComplete),
 		Info:             info,
 	}
 }
@@ -256,7 +368,9 @@ type baseStreamReader struct {
 	lock   sync.Mutex
 	cond   *sync.Cond
 
-	onProgress *func(progress float64)
+	// Set once, before closed is published.
+	terminalErr error
+	onProgress  *func(progress float64)
 }
 
 func newBaseStreamReader(totalByteSize *uint64) *baseStreamReader {
@@ -272,14 +386,14 @@ func newBaseStreamReader(totalByteSize *uint64) *baseStreamReader {
 
 // writes a chunk to the read buffer
 func (r *baseStreamReader) enqueue(chunk *protocol.DataStream_Chunk) {
+	r.lock.Lock()
+	defer r.lock.Unlock()
 	if r.closed.Load() {
 		return
 	}
 	// write seems to handle growing the buffer if needed
-	r.lock.Lock()
 	r.readBuffer.Write(chunk.Content)
 	r.cond.Broadcast()
-	r.lock.Unlock()
 }
 
 // OnProgress sets the callback function that will be called when the stream is being read
@@ -306,21 +420,23 @@ func (r *baseStreamReader) waitForData() {
 	}
 }
 
-// handles the EOF error before the stream is closed
-func (r *baseStreamReader) handleEOFBeforeStreamClosed(err error) error {
-	if err == io.EOF {
-		if r.closed.Load() {
-			return io.EOF
-		} else {
-			return nil
-		}
+// A buffer boundary only becomes a terminal result once the stream has closed.
+func (r *baseStreamReader) readResult(err error) error {
+	if err != io.EOF {
+		return err
 	}
-	return err
+	if !r.closed.Load() {
+		return nil
+	}
+	if r.terminalErr != nil {
+		return r.terminalErr
+	}
+	return io.EOF
 }
 
 // Read reads the next len(p) bytes from the stream or until the stream buffer is drained.
-// The return value is the number of bytes read.
-// If the buffer has no data to return, it will wait for a write to the stream or return io.EOF if the stream is closed.
+// Once the stream has closed and buffered data is drained, Read returns io.EOF
+// on normal completion or the terminal error on interruption.
 func (r *baseStreamReader) Read(bytes []byte) (int, error) {
 	r.lock.Lock()
 	defer r.lock.Unlock()
@@ -329,11 +445,11 @@ func (r *baseStreamReader) Read(bytes []byte) (int, error) {
 
 	n, err := r.readBuffer.Read(bytes)
 	r.maybeCallOnProgress(n)
-	return n, r.handleEOFBeforeStreamClosed(err)
+	return n, r.readResult(err)
 }
 
 // ReadByte reads and returns the next byte from the buffer.
-// If no byte is available, it will wait for a write to the stream or return io.EOF if the stream is closed.
+// If no byte is available, it waits for data or returns the terminal result.
 func (r *baseStreamReader) ReadByte() (byte, error) {
 	r.lock.Lock()
 	defer r.lock.Unlock()
@@ -341,8 +457,10 @@ func (r *baseStreamReader) ReadByte() (byte, error) {
 	r.waitForData()
 
 	n, err := r.readBuffer.ReadByte()
-	r.maybeCallOnProgress(1)
-	return n, r.handleEOFBeforeStreamClosed(err)
+	if err == nil {
+		r.maybeCallOnProgress(1)
+	}
+	return n, r.readResult(err)
 }
 
 // ReadBytes reads until the first occurrence of delim in the input, returning a slice containing the data up to and including the delimiter.
@@ -356,16 +474,25 @@ func (r *baseStreamReader) ReadBytes(delim byte) ([]byte, error) {
 
 	n, err := r.readBuffer.ReadBytes(delim)
 	r.maybeCallOnProgress(len(n))
-	return n, r.handleEOFBeforeStreamClosed(err)
+	return n, r.readResult(err)
 }
 
-func (r *baseStreamReader) close() {
+// Err returns the terminal error reported by the stream trailer, if any.
+// Check it after ReadAll to detect an interruption reported by the sender.
+func (r *baseStreamReader) Err() error {
 	if !r.closed.Load() {
-		r.closed.Store(true)
+		return nil
+	}
+	return r.terminalErr
+}
 
-		r.lock.Lock()
+func (r *baseStreamReader) close(err error) {
+	r.lock.Lock()
+	defer r.lock.Unlock()
+	if !r.closed.Load() {
+		r.terminalErr = err
+		r.closed.Store(true)
 		r.cond.Broadcast()
-		r.lock.Unlock()
 	}
 }
 
@@ -382,7 +509,7 @@ func NewTextStreamReader(info TextStreamInfo, totalChunkCount *uint64) *TextStre
 }
 
 // ReadRune reads and returns the next UTF-8-encoded Unicode code point from the buffer.
-// If no bytes are available, it will wait for a write to the stream or return io.EOF if the stream is closed.
+// If no bytes are available, it waits for data or returns the terminal result.
 // If the bytes are an erroneous UTF-8 encoding, it consumes one byte and returns U+FFFD, 1.
 func (r *TextStreamReader) ReadRune() (rune, int, error) {
 	r.lock.Lock()
@@ -392,7 +519,7 @@ func (r *TextStreamReader) ReadRune() (rune, int, error) {
 
 	n, size, err := r.readBuffer.ReadRune()
 	r.maybeCallOnProgress(size)
-	return n, size, r.handleEOFBeforeStreamClosed(err)
+	return n, size, r.readResult(err)
 }
 
 // ReadString reads until the first occurrence of delim in the input, returning a string containing the data up to and including the delimiter.
@@ -406,11 +533,11 @@ func (r *TextStreamReader) ReadString(delim byte) (string, error) {
 
 	n, err := r.readBuffer.ReadString(delim)
 	r.maybeCallOnProgress(len(n))
-	return n, r.handleEOFBeforeStreamClosed(err)
+	return n, r.readResult(err)
 }
 
 // ReadAll reads all the data from the stream and returns it as a string.
-// This will block until the stream is closed.
+// It blocks until the stream closes. Use Err to check for an interrupted transfer.
 func (r *TextStreamReader) ReadAll() string {
 	r.lock.Lock()
 	defer r.lock.Unlock()
@@ -438,7 +565,7 @@ func NewByteStreamReader(info ByteStreamInfo, totalChunkCount *uint64) *ByteStre
 }
 
 // ReadAll reads all the data from the stream and returns it as a byte slice.
-// This will block until the stream is closed.
+// It blocks until the stream closes. Use Err to check for an interrupted transfer.
 func (r *ByteStreamReader) ReadAll() []byte {
 	r.lock.Lock()
 	defer r.lock.Unlock()
